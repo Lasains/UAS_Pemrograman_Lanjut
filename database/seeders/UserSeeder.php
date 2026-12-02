@@ -42,7 +42,14 @@ class UserSeeder extends Seeder
                 'role'     => 'barista',
             ]
         );
-
+	User::updateOrCreate(
+	    ['email' => 'uji72@kafe.com'],
+	    [
+		'name' => 'Angga (Barista)',
+		'password' => Hash::make('@AnGgA123'),
+		'role' => 'barista',
+	    ]
+	);
         $this->command->info('✅ UserSeeder: 3 akun demo berhasil dibuat.');
     }
 }
