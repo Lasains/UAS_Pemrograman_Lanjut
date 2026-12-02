@@ -55,3 +55,18 @@
   1. Jika barista mengambil batch dengan tanggal kedaluwarsa terdekat: Kolom status mencatat `is_fefo_compliant = true` dengan lencana **Patuh FEFO 🟢**.
   2. Jika barista mengambil batch yang lebih baru karena kondisi fisik tertentu (disertai alasan): Kolom status mencatat `is_fefo_compliant = false` dengan lencana **Deviasi Teralasan 🟡**.
 * **Kaitan dengan Bagian Lain**: Data transaksi ini bersumber dari tabel database `stock_usages`.
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-24` & `BUG-26`): Isolasi Batch Kadaluwarsa & Auto-Sync Antar Tab Browser
+
+### Komponen: `BaristaDashboard` & Hook Auto-Reload (`resources/js/Pages/Barista/Dashboard.tsx`)
+* **Tujuan**: Menampilkan peringatan khusus batch kadaluwarsa agar tidak diseduh (`BUG-24`) dan menyegarkan otomatis data dasbor Barista ketika stok berubah di tab browser lain (`BUG-26`).
+* **Input / Parameter**: `healthItems`, `expiredBatches`, `todayUsages`, dan `stats` dari `DashboardController::barista()`.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. `useEffect` mendaftarkan listener `focus` pada `window`, `visibilitychange` pada `document`, serta interval 30 detik yang memanggil `router.reload({ only: ['healthItems', 'expiredBatches', 'todayUsages', 'stats'] })` hanya ketika tab aktif terlihat dan tidak sedang melakukan reload.
+  2. Jika `expiredBatches.length > 0`, halaman merender blok peringatan merah (*"Batch Sudah Kedaluwarsa — Dilarang Diseduh"*) berisi daftar kode batch basi dan tombol menuju `"Lapor Bahan Rusak"`, terpisah dari daftar `"Prioritas FEFO Bahan Bar"`.
+* **Output / Return Value**: Dasbor Barista yang selalu segar antar-tab dan memisahkan barang kadaluwarsa secara visual.
+* **Kaitan dengan Bagian Lain**: Terhubung dengan `DashboardController::barista()` dan `waste-logs.create`.
+* **Analogi Kafe**: Layar tablet di meja bar otomatis memperbarui sisa susu begitu rekan kerja di kasir sebelah menghabiskan stoknya, dan menempelkan kartu peringatan merah terpisah untuk susu basi agar tidak ikut tertuang ke kopi pesanan pelanggan.

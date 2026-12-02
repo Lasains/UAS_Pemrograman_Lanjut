@@ -126,3 +126,31 @@ SKENARIO 3: PAK BUDI (OWNER) EVALUASI BULANAN
 ---
 
 *Dokumen ini merupakan panduan pemula pendamping spesifikasi teknis di [`PLAN_08_DASHBOARD_ANALYTICS_CONTROLLER.md`](../Plan%20Backend/PLAN_08_DASHBOARD_ANALYTICS_CONTROLLER.md).*
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-23` & `BUG-24`): Keamanan Export CSV & Isolasi Batch Kadaluwarsa Barista
+
+### Fungsi: `DashboardController::barista()` (`app/Http/Controllers/DashboardController.php`)
+* **Tujuan**: Memisahkan batch yang sudah melewati tanggal kedaluwarsa dari rekomendasi prioritas FEFO dan total stok seduh barista di halaman `/dashboard/barista` (`BUG-24`).
+* **Input / Parameter**: Tidak ada.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Mengambil `$activeBatches` memakai `->active()->notExpired()->fefoOrder()` untuk menyusun `healthItems` (`Prioritas FEFO Bahan Bar`) dan `stats` barang layak pakai.
+  2. Mengambil `$expiredBatches` secara terpisah (`->active()->whereDate('expiry_date', '<', Carbon::today())->fefoOrder()`) beserta detail kode batch, jumlah sisa stok, dan jumlah hari keterlambatan.
+  3. Mengirim prop `expiredBatches` berdampingan dengan `healthItems`, `todayUsages`, dan `stats`.
+* **Output / Return Value**: `Inertia\Response` ke `Barista/Dashboard.tsx`.
+* **Kaitan dengan Bagian Lain**: Memastikan Barista langsung melihat daftar barang kadaluwarsa dalam banner peringatan merah menuju `"Lapor Bahan Rusak"`, bukan sebagai saran seduh di bar. *(Catatan: `DashboardController::owner()` sengaja tetap menghitung seluruh `IngredientBatch::active()` agar aset kedaluwarsa yang belum dimusnahkan tetap terbaca di nilai aset berisiko kritis.)*
+
+### Fungsi: `DashboardController::export(Request $request)` & `sanitizeCsvCell(?string $value)` (`app/Http/Controllers/DashboardController.php`)
+* **Tujuan**: Mencegah serangan *CSV Formula Injection* saat file ekspor laporan waste dibuka di Excel / LibreOffice Calc / Google Sheets (`BUG-23`).
+* **Input / Parameter**:
+  * `export(Request $request)`: HTTP GET dari Owner.
+  * `sanitizeCsvCell(?string $value)`: Nilai string sel CSV (`batch_code`, `ingredient`, `reason`, `reporter`, `approver`).
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Jika nilai sel `null` atau kosong, `sanitizeCsvCell` mengembalikan `'-'`.
+  2. Jika nilai sel diawali karakter pemicu formula (`=`, `+`, `-`, `@`, tab `\t`, carriage return `\r`) — termasuk bila didahului spasi/whitespace — fungsi menambahkan tanda kutip tunggal `'` di depan nilai tersebut.
+  3. Seluruh kolom teks melewati `sanitizeCsvCell` sebelum ditulis menggunakan `fputcsv()`.
+* **Output / Return Value**: `StreamedResponse` file `.csv` yang tetap mempertahankan escaping koma/kutip RFC (`TC-58`) sekaligus netral terhadap eksekusi formula berbahaya.
+* **Kaitan dengan Bagian Lain**: Melayani tombol `"Export Laporan CSV"` pada halaman `Analytics/Index.tsx` milik Owner.
+* **Analogi Kafe**: Sebelum mencetak daftar laporan kerugian ke file akuntansi Excel, kasir membungkus catatan yang berawalan tanda `=` atau `+` dengan tanda kutip tunggal agar Excel membacanya sebagai teks biasa, bukan rumus perintah komputer.

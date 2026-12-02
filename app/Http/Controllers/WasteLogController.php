@@ -87,23 +87,31 @@ class WasteLogController extends Controller
             'reason.required'              => 'Alasan kerusakan wajib diisi.',
         ]);
 
-        $batch = IngredientBatch::findOrFail($validated['ingredient_batch_id']);
+        DB::transaction(function () use ($request, $validated) {
+            $batch = IngredientBatch::lockForUpdate()->findOrFail($validated['ingredient_batch_id']);
 
-        if ($batch->status !== 'active' || (float) $validated['waste_quantity'] > (float) $batch->current_stock) {
-            throw ValidationException::withMessages([
-                'waste_quantity' => "Jumlah rusak melebihi stok aktif batch {$batch->batch_code} (tersedia: {$batch->current_stock}).",
+            if ($batch->status !== 'active' || (float) $validated['waste_quantity'] > (float) $batch->current_stock) {
+                throw ValidationException::withMessages([
+                    'waste_quantity' => "Jumlah rusak melebihi stok aktif batch {$batch->batch_code} (tersedia: {$batch->current_stock}).",
+                ]);
+            }
+
+            if (WasteLog::where('ingredient_batch_id', $batch->id)->where('status', 'pending')->exists()) {
+                throw ValidationException::withMessages([
+                    'ingredient_batch_id' => "Batch {$batch->batch_code} sudah memiliki laporan bahan rusak berstatus pending. Tunggu keputusan Supervisor sebelum melapor ulang.",
+                ]);
+            }
+
+            $wasteLog = new WasteLog([
+                'ingredient_batch_id' => $batch->id,
+                'reported_by'         => $request->user()->id,
+                'waste_quantity'      => $validated['waste_quantity'],
+                'reason'              => trim($validated['reason']),
+                'status'              => 'pending',
             ]);
-        }
-
-        $wasteLog = new WasteLog([
-            'ingredient_batch_id' => $batch->id,
-            'reported_by'         => $request->user()->id,
-            'waste_quantity'      => $validated['waste_quantity'],
-            'reason'              => trim($validated['reason']),
-            'status'              => 'pending',
-        ]);
-        $wasteLog->financial_loss = (float) $validated['waste_quantity'] * (float) $batch->cost_per_unit;
-        $wasteLog->save();
+            $wasteLog->financial_loss = (float) $validated['waste_quantity'] * (float) $batch->cost_per_unit;
+            $wasteLog->save();
+        });
 
         return redirect()
             ->route('waste-logs.create')
@@ -115,14 +123,29 @@ class WasteLogController extends Controller
      */
     public function approve(Request $request, WasteLog $wasteLog): RedirectResponse
     {
-        $processed = DB::transaction(function () use ($request, $wasteLog) {
+        $result = DB::transaction(function () use ($request, $wasteLog) {
             $lockedLog = WasteLog::lockForUpdate()->findOrFail($wasteLog->id);
 
             if ($lockedLog->status !== 'pending') {
-                return false;
+                return ['status' => 'already_processed'];
             }
 
             $batch = IngredientBatch::lockForUpdate()->findOrFail($lockedLog->ingredient_batch_id);
+
+            if ($batch->status !== 'active') {
+                return [
+                    'status'  => 'error',
+                    'message' => "Approval ditolak: batch {$batch->batch_code} sudah berstatus {$batch->status}. Silakan tolak laporan ini.",
+                ];
+            }
+
+            if ((float) $batch->current_stock < (float) $lockedLog->waste_quantity) {
+                return [
+                    'status'  => 'error',
+                    'message' => "Approval ditolak: jumlah rusak ({$lockedLog->waste_quantity}) melebihi sisa stok aktual batch {$batch->batch_code} ({$batch->current_stock}). Tolak laporan ini dan buat laporan baru sesuai stok aktual.",
+                ];
+            }
+
             $financialLoss = (float) $lockedLog->waste_quantity * (float) $batch->cost_per_unit;
 
             $lockedLog->approved_by = $request->user()->id;
@@ -135,13 +158,27 @@ class WasteLogController extends Controller
                 'status'        => 'disposed',
             ]);
 
-            return true;
+            WasteLog::where('ingredient_batch_id', $batch->id)
+                ->where('id', '!=', $lockedLog->id)
+                ->where('status', 'pending')
+                ->update([
+                    'status'      => 'rejected',
+                    'approved_by' => $request->user()->id,
+                ]);
+
+            return ['status' => 'approved'];
         });
 
-        if (! $processed) {
+        if ($result['status'] === 'already_processed') {
             return redirect()
                 ->back()
                 ->with('warning', 'Laporan waste ini sudah diproses sebelumnya.');
+        }
+
+        if ($result['status'] === 'error') {
+            return redirect()
+                ->back()
+                ->with('error', $result['message']);
         }
 
         return redirect()
@@ -154,15 +191,25 @@ class WasteLogController extends Controller
      */
     public function reject(Request $request, WasteLog $wasteLog): RedirectResponse
     {
-        if ($wasteLog->status !== 'pending') {
+        $processed = DB::transaction(function () use ($request, $wasteLog) {
+            $lockedLog = WasteLog::lockForUpdate()->findOrFail($wasteLog->id);
+
+            if ($lockedLog->status !== 'pending') {
+                return false;
+            }
+
+            $lockedLog->approved_by = $request->user()->id;
+            $lockedLog->status = 'rejected';
+            $lockedLog->save();
+
+            return true;
+        });
+
+        if (! $processed) {
             return redirect()
                 ->back()
                 ->with('warning', 'Laporan waste ini sudah diproses sebelumnya.');
         }
-
-        $wasteLog->approved_by = $request->user()->id;
-        $wasteLog->status = 'rejected';
-        $wasteLog->save();
 
         return redirect()
             ->back()

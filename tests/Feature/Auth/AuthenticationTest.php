@@ -90,4 +90,34 @@ class AuthenticationTest extends TestCase
         $this->assertGuest();
         $response->assertRedirect('/');
     }
+
+    public function test_authenticated_routes_send_anti_cache_headers_and_block_post_logout_access(): void
+    {
+        $barista = User::factory()->create(['role' => 'barista']);
+
+        $dashboardResponse = $this->actingAs($barista)->get(route('dashboard.barista'));
+        $dashboardResponse->assertOk();
+        $cacheControl = (string) $dashboardResponse->headers->get('Cache-Control');
+
+        $this->assertStringContainsString('no-store', $cacheControl);
+        $this->assertStringContainsString('no-cache', $cacheControl);
+        $this->assertStringContainsString('must-revalidate', $cacheControl);
+        $this->assertStringContainsString('max-age=0', $cacheControl);
+        $this->assertSame('no-cache', $dashboardResponse->headers->get('Pragma'));
+        $this->assertTrue((bool) ($dashboardResponse->viewData('page')['encryptHistory'] ?? false));
+
+        $profileResponse = $this->actingAs($barista)->get(route('profile.edit'));
+        $profileResponse->assertOk();
+        $this->assertStringContainsString('no-store', (string) $profileResponse->headers->get('Cache-Control'));
+
+        $logoutResponse = $this->actingAs($barista)->post('/logout');
+        $logoutResponse->assertRedirect('/');
+        $this->assertGuest();
+
+        $loginAfterLogout = $this->get(route('login'));
+        $loginAfterLogout->assertOk();
+        $this->assertTrue((bool) ($loginAfterLogout->viewData('page')['clearHistory'] ?? false));
+
+        $this->get(route('dashboard.barista'))->assertRedirect(route('login'));
+    }
 }

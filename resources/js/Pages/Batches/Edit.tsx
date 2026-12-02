@@ -74,6 +74,7 @@ export default function BatchesEdit({ batch, ingredients = [] }: BatchesEditProp
                                 value={data.batch_code}
                                 onChange={(e) => setData('batch_code', e.target.value)}
                                 className="w-full rounded-xl border border-surface-border bg-surface-base px-3 py-2 text-sm font-mono"
+                                required
                             />
                             <InputError message={errors.batch_code} className="mt-1" />
                         </div>
@@ -83,10 +84,16 @@ export default function BatchesEdit({ batch, ingredients = [] }: BatchesEditProp
                             <input
                                 type="number"
                                 step="0.01"
+                                min={0}
+                                max={batch.initial_stock}
                                 value={data.current_stock}
                                 onChange={(e) => setData('current_stock', e.target.value)}
                                 className="w-full rounded-xl border border-surface-border bg-surface-base px-3 py-2 text-sm"
                             />
+                            <p className="mt-1 text-[11px] text-content-subtle">
+                                Maksimal sesuai stok awal: {Number(batch.initial_stock).toLocaleString('id-ID')}{' '}
+                                {batch.ingredient?.unit ?? ''}
+                            </p>
                             <InputError message={errors.current_stock} className="mt-1" />
                         </div>
 

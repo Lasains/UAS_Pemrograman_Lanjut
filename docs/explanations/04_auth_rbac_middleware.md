@@ -253,16 +253,18 @@ GET  /analytics/export           |   ✅   |     ❌     |   ❌
 GET  /ingredients                |   ❌   |     ✅     |   ❌
 POST /ingredients                |   ❌   |     ✅     |   ❌
 PATCH /waste-logs/{id}/approve   |   ❌   |     ✅*    |   ❌
+GET  /waste-logs                 |   ❌   |     ✅     |   ❌
 ─────────────────────────────────|────────|────────────|─────────
+GET  /dashboard/barista          |   ❌   |     ✅     |   ✅
+GET  /stock-usages               |   ❌   |     ✅     |   ✅
 POST /batches                    |   ❌   |     ✅     |   ✅
 POST /stock-usages               |   ❌   |     ✅     |   ✅
 POST /waste-logs                 |   ❌   |     ✅     |   ✅
 ─────────────────────────────────|────────|────────────|─────────
-GET  /inventory                  |   ✅   |     ✅     |   ✅
-GET  /waste-logs                 |   ✅   |     ✅     |   ✅
-GET  /stock-usages               |   ✅   |     ✅     |   ✅
+GET  /inventory                  |   ✅   |     ✅     |   ❌**
 
 * Supervisor hanya bisa approve tiket yang bukan buatannya sendiri
+** Barista yang mengakses /inventory otomatis diarahkan ke /dashboard/barista
 ```
 
 ---
@@ -293,16 +295,26 @@ Saat karyawan berhasil login, daftar akun baru, atau verifikasi email, sistem ha
 * **Output / Return Value**: `RedirectResponse` menuju halaman dashboard sesuai role (atau URL tujuan sebelumnya jika ada).
 * **Kaitan dengan Bagian Lain**: Terhubung dengan form login di `resources/js/Pages/Auth/Login.tsx` dan `User::dashboardRoute()`.
 
-### Fungsi: `RegisteredUserController::store(Request $request)`
-* **Tujuan**: Mendaftarkan akun karyawan baru dengan role default `'barista'`, langsung meloginkannya, dan mengarahkannya ke `/dashboard`.
-* **Input / Parameter**: `$request` — Berisi `name`, `email`, `password`, dan `password_confirmation`.
+### Kebijakan Registrasi Publik (`routes/auth.php` — Dinonaktifkan pada `BUG-29`)
+* **Tujuan**: Menutup akses pendaftaran mandiri oleh tamu luar kafe agar tidak ada orang asing yang bisa membuat akun `barista` sendiri lewat URL `/register`.
+* **Input / Parameter**: Request `GET /register` atau `POST /register` dari tamu (*guest*).
 * **Alur Logika Bisnis (Langkah demi Langkah)**:
-  1. Memvalidasi seluruh input pendaftaran (nama wajib diisi, email unik, password memenuhi syarat & cocok dengan konfirmasi).
-  2. Menyimpan user baru ke tabel `users` dengan `'role' => 'barista'` secara eksplisit agar langsung terbaca di memori maupun database.
-  3. Memicu event `Registered` dan langsung meloginkan user tersebut.
-  4. Mengarahkan ke rute `dashboard` (yang otomatis meneruskan ke dashboard Barista).
-* **Output / Return Value**: `RedirectResponse` menuju rute `dashboard`.
-* **Kaitan dengan Bagian Lain**: Terhubung dengan `resources/js/Pages/Auth/Register.tsx` dan rute `/dashboard` di `routes/web.php`.
+  1. Route publik `GET /register` dan `POST /register` dihapus dari grup `guest` pada `routes/auth.php`.
+  2. Tautan `route('register')` pada `resources/js/Pages/Welcome.tsx` dihapus agar tidak memicu error rute Ziggy saat komponen dirender.
+  3. Setiap request langsung ke `/register` kini otomatis dijawab Laravel dengan `404 Not Found`.
+* **Output / Return Value**: HTTP `404 Not Found`; pembuatan akun operasional kafe hanya dikelola internal lewat seeder/administrator database (`UserSeeder`).
+* **Kaitan dengan Bagian Lain**: Diuji oleh `RegistrationTest.php`; `AuthenticatedSessionController` tetap menangani login untuk akun resmi kafe.
+
+### Fungsi: `PreventBackHistory::handle(Request $request, Closure $next)` & `AuthenticatedSessionController::destroy(Request $request)` (`BUG-30`)
+* **Tujuan**: Mencegah halaman rahasia kafe muncul kembali ketika tombol **Back (`<-`)** browser ditekan setelah karyawan menekan **"Keluar Sistem"** di terminal bar bersama.
+* **Input / Parameter**: `$request` (HTTP request ke rute terautentikasi) dan `$next` (handler rute tujuan).
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Sebelum meneruskan request ke controller, middleware `PreventBackHistory` (alias `'nocache'` di `bootstrap/app.php`) mengaktifkan `Inertia::encryptHistory()` pada konteks aman (`localhost`, `127.0.0.1`, `::1`, atau HTTPS), lalu mereset flag factory di blok `finally` agar tidak bocor ke request tamu.
+  2. Setelah controller menghasilkan respons (halaman Inertia, redirect, maupun unduhan CSV `StreamedResponse`), middleware memasang header `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`, `Pragma: no-cache`, dan `Expires: Sat, 01 Jan 2000 00:00:00 GMT` agar browser mematikan *Back-Forward Cache* (`BFCache`).
+  3. Saat logout di `AuthenticatedSessionController::destroy()`, setelah session di-invalidate dan token CSRF diregenerasi, sistem memanggil `Inertia::encryptHistory(false)` dan `Inertia::clearHistory()` sehingga kunci dekripsi history browser langsung terhapus ketika diarahkan ke `/login`.
+* **Output / Return Value**: `Response` dengan header anti-cache pada seluruh rute `auth`, serta `RedirectResponse` ke `/` dengan flag pembersih history Inertia saat logout.
+* **Kaitan dengan Bagian Lain**: Didaftarkan sebagai alias `'nocache'` pada `bootstrap/app.php` dan dipasang di grup `auth` pada `routes/web.php` serta `routes/auth.php`.
+* **Analogi Kafe**: Seperti **mesin penghancur struk otomatis dan loker berkunci**: begitu barista selesai shift dan mengembalikan kartu aksesnya (*logout*), catatan layar kasir di meja sebelumnya langsung terhapus dan pintu area bar tidak bisa dibuka lagi hanya dengan menekan tombol mundur.
 
 ### Fungsi: `DashboardController::barista()` dan `DashboardController::owner()`
 * **Tujuan**: Menyediakan controller penghubung agar rute `/dashboard/barista` dan `/dashboard/owner` bisa menampilkan halaman React masing-masing tanpa error *class not found*.
@@ -316,3 +328,19 @@ Saat karyawan berhasil login, daftar akun baru, atau verifikasi email, sistem ha
 ---
 
 *Dokumen ini mendampingi spesifikasi teknis di [`PLAN_04_AUTH_RBAC_MIDDLEWARE.md`](../Plan%20Backend/PLAN_04_AUTH_RBAC_MIDDLEWARE.md). Untuk kode PHP lengkap setiap file, lihat dokumen teknis tersebut.*
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-05` & `BUG-11`): Pengetatan Route RBAC Operasional
+
+### Konfigurasi Route: `Route::middleware(['role:barista,supervisor'])` & `Route::middleware(['role:supervisor'])` (`routes/web.php`)
+* **Tujuan**: Menutup celah akses langsung via URL bar agar halaman pencatatan pemakaian stok (`/stock-usages`) tidak dapat dibuka oleh Owner (`BUG-05`) dan halaman Approval Center Waste (`/waste-logs`) tidak dapat dibuka oleh Barista maupun Owner (`BUG-11`).
+* **Input / Parameter**: HTTP GET request dari pengguna yang sudah login dengan atribut `role` (`barista`, `supervisor`, atau `owner`).
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Request `GET /stock-usages` dan `/stock-usages/create` dimasukkan ke grup `role:barista,supervisor` (sama seperti `POST /stock-usages`).
+  2. Request `GET /waste-logs` dimasukkan ke grup `role:supervisor` (sama seperti `PATCH /waste-logs/{wasteLog}/approve` dan `reject`).
+  3. Jika role user tidak sesuai (misalnya Owner membuka `/stock-usages` atau Barista membuka `/waste-logs`), `RoleMiddleware` langsung memblokir dengan respons HTTP `403 Forbidden`.
+* **Output / Return Value**: Halaman Inertia `200 OK` untuk role berhak, atau halaman error `403 Forbidden` untuk role tanpa izin.
+* **Kaitan dengan Bagian Lain**: Selaras 100% dengan visibilitas menu navigasi sidebar pada `resources/js/Layouts/AuthenticatedLayout.tsx`.
+* **Analogi Kafe**: Seperti mengunci pintu masuk ke belakang meja espresso agar pemilik kafe tidak tidak sengaja menginput transaksi seduh, dan mengunci ruang brankas keputusan Supervisor agar barista tidak bisa melihat seluruh rekap klaim kerugian antar-shift.

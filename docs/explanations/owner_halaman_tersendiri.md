@@ -139,3 +139,21 @@ Navigasi Sidebar Eksekutif:
 ```
 
 > **Catatan Ponytail**: Seluruh perhitungan finansial berat (seperti total aset, komparasi bulanan, dan rasio waste) dihitung di sisi backend Laravel (controller/service) menggunakan fungsi agregasi SQL Eloquent (`SUM()`, `AVG()`), bukan dihitung manual dengan loop JavaScript di browser frontend. Ini memastikan performa antarmuka Owner tetap sangat cepat dan ringan di perangkat tablet.
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-25`): Responsivitas Kartu KPI & Grafik Recharts pada Data Ekstrem
+
+### Fungsi Utility: `formatRupiahKpi(value)`, `formatAxisRupiah(value)`, & `truncateChartLabel(label, maxLength)` (`resources/js/lib/utils.ts`)
+* **Tujuan**: Memformat nominal Rupiah ekstrem (Miliar, Triliun, Kuadriliun) serta memotong label sumbu grafik yang panjang (hingga 150 karakter tanpa spasi) agar kartu KPI dan grafik Recharts pada `/dashboard/owner` dan `/analytics` tidak meluber keluar layar (`BUG-25`).
+* **Input / Parameter**:
+  * `value: number`: Nilai aset atau kerugian finansial dalam Rupiah.
+  * `label: string`, `maxLength: number` (default `14`): Nama kategori atau bahan pada sumbu X grafik.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. `formatRupiahKpi` tetap mencetak nominal utuh (`Rp 228.000`) untuk angka wajar `< 1 Miliar`, dan meringkas ke satuan `M` / `T` / `Kd` bila bernilai ekstrem (nilai penuh tetap disimpan di atribut `title` saat di-hover).
+  2. `formatAxisRupiah` menyingkat label sumbu Y grafik Recharts (`rb`, `Jt`, `M`, `T`, `Kd`) dan dipasangkan dengan `width={72}` agar angka tidak terpotong di tepi kiri grafik.
+  3. `truncateChartLabel` memotong teks melebihi 14 karakter dengan akhiran `…` pada sumbu X, sementara `<Tooltip>` memakai `overflowWrap: 'anywhere'` agar teks panjang tetap terbaca utuh di dalam kotak tooltip.
+* **Output / Return Value**: String terformat rapi untuk UI kartu dan sumbu grafik.
+* **Kaitan dengan Bagian Lain**: Dipakai bersama oleh `resources/js/Pages/Dashboard.tsx` (Owner) dan `resources/js/Pages/Analytics/Index.tsx` (termasuk pengamanan `min-w-0 overflow-hidden` serta wrapping sel tabel `recentWastes`).
+* **Analogi Kafe**: Jika papan laporan keuangan harus menampung nama sirup yang sangat panjang atau angka ratusan miliar, papan merapikan singkatannya supaya tetap rapi muat di satu bingkai sambil menampilkan angka lengkapnya saat pointer diarahkan ke angka tersebut.

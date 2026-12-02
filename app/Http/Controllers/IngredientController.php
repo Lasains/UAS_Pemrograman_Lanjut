@@ -7,6 +7,7 @@ use App\Models\Ingredient;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -47,20 +48,7 @@ class IngredientController extends Controller
      */
     public function store(Request $request): RedirectResponse
     {
-        $validated = $request->validate([
-            'category_id'   => ['required', 'integer', Rule::exists('categories', 'id')],
-            'name'          => ['required', 'string', 'max:150', 'unique:ingredients,name'],
-            'unit'          => ['required', 'string', 'max:30'],
-            'minimum_stock' => ['required', 'numeric', 'min:0'],
-            'warning_days'  => ['required', 'integer', 'min:1', 'max:365'],
-        ], [
-            'category_id.required'   => 'Kategori wajib dipilih.',
-            'name.required'          => 'Nama bahan wajib diisi.',
-            'name.unique'            => 'Bahan dengan nama ini sudah terdaftar.',
-            'unit.required'          => 'Satuan unit wajib diisi.',
-            'minimum_stock.required' => 'Stok minimum wajib diisi.',
-            'warning_days.required'  => 'Batas hari peringatan wajib diisi.',
-        ]);
+        $validated = $this->validateIngredientPayload($request);
 
         Ingredient::create($validated);
 
@@ -82,19 +70,58 @@ class IngredientController extends Controller
      */
     public function update(Request $request, Ingredient $ingredient): RedirectResponse
     {
-        $validated = $request->validate([
-            'category_id'   => ['required', 'integer', Rule::exists('categories', 'id')],
-            'name'          => ['required', 'string', 'max:150', Rule::unique('ingredients', 'name')->ignore($ingredient->id)],
-            'unit'          => ['required', 'string', 'max:30'],
-            'minimum_stock' => ['required', 'numeric', 'min:0'],
-            'warning_days'  => ['required', 'integer', 'min:1', 'max:365'],
-        ]);
+        $validated = $this->validateIngredientPayload($request, $ingredient);
 
         $ingredient->update($validated);
 
         return redirect()
             ->route('ingredients.index')
             ->with('success', "Bahan \"{$ingredient->name}\" berhasil diperbarui.");
+    }
+
+    /**
+     * Validasi input master bahan baku secara seragam untuk store & update.
+     *
+     * @return array<string, mixed>
+     */
+    private function validateIngredientPayload(Request $request, ?Ingredient $ingredient = null): array
+    {
+        $validated = $request->validate([
+            'category_id'   => ['required', 'integer', Rule::exists('categories', 'id')],
+            'name'          => [
+                'required',
+                'string',
+                'max:150',
+                Rule::unique('ingredients', 'name')->ignore($ingredient?->id),
+            ],
+            'unit'          => ['required', 'string', 'max:30'],
+            'minimum_stock' => ['required', 'numeric', 'min:0', 'max:99999999.99'],
+            'warning_days'  => ['required', 'integer', 'min:1', 'max:365'],
+        ], [
+            'category_id.required'   => 'Kategori wajib dipilih.',
+            'category_id.exists'     => 'Kategori yang dipilih tidak ditemukan.',
+            'name.required'          => 'Nama bahan wajib diisi.',
+            'name.max'               => 'Nama bahan maksimal 150 karakter.',
+            'name.unique'            => 'Bahan dengan nama ini sudah terdaftar.',
+            'unit.required'          => 'Satuan unit wajib diisi.',
+            'unit.max'               => 'Satuan unit maksimal 30 karakter.',
+            'minimum_stock.required' => 'Stok minimum wajib diisi.',
+            'minimum_stock.numeric'  => 'Stok minimum harus berupa angka.',
+            'minimum_stock.min'      => 'Stok minimum tidak boleh negatif.',
+            'minimum_stock.max'      => 'Stok minimum maksimal 99.999.999,99.',
+            'warning_days.required'  => 'Batas hari peringatan wajib diisi.',
+            'warning_days.integer'   => 'Batas hari peringatan harus berupa bilangan bulat.',
+            'warning_days.min'       => 'Batas hari peringatan minimal 1 hari.',
+            'warning_days.max'       => 'Batas hari peringatan maksimal 365 hari.',
+        ]);
+
+        if ($ingredient && $ingredient->batches()->exists() && trim((string) $validated['unit']) !== $ingredient->unit) {
+            throw ValidationException::withMessages([
+                'unit' => "Satuan bahan tidak dapat diubah karena {$ingredient->name} sudah memiliki riwayat batch.",
+            ]);
+        }
+
+        return $validated;
     }
 
     /**

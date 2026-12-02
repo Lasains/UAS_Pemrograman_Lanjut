@@ -174,3 +174,90 @@ Dokumen ini menjelaskan setiap fungsi dan komponen yang diperbaiki atau ditambah
   3. Untuk `supervisor` dan `owner`, melanjutkan query stok bahan & batch FEFO lalu me-render `Inventory/Index`.
 * **Output / Return Value**: `RedirectResponse` ke `dashboard.barista` untuk Barista, atau `Inertia\Response` untuk Supervisor & Owner.
 * **Kaitan dengan Bagian Lain**: Berjalan bersama `routes/web.php` dan `DashboardController::barista()`.
+
+
+---
+
+## Bugfix #22 — Perbaikan Integritas QA (`BUG-17`, `BUG-18`, `BUG-19`, `BUG-20`, `BUG-22`): Validasi Master Kategori & Bahan
+
+### Fungsi: `CategoryController::store()`, `update()`, & `validateCategoryPayload()` (`app/Http/Controllers/CategoryController.php`)
+* **Tujuan**: Mencegah error server `500` ketika nama kategori hanya berisi emoji/simbol (menghasilkan `slug` kosong) atau nama berbeda tanda baca yang bentrok pada kolom `slug` (`BUG-17`, `BUG-18`, `BUG-22`).
+* **Input / Parameter**: `Request $request` berisi `name`, serta ID opsional `$ignoreId` saat memperbarui kategori yang sudah ada.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Memvalidasi `name` wajib diisi, maksimal 100 karakter, dan unik di tabel `categories`.
+  2. Membentuk `$slug = Str::slug(trim((string) $value))`; menolak dengan validasi `422` jika `$slug === ''` atau jika `$slug` sudah terdaftar di kategori lain.
+  3. Menangkap `UniqueConstraintViolationException` sebagai pengaman tambahan jika ada dua request masuk bersamaan di milidetik yang sama agar selalu menghasilkan error validasi `422`, bukan `500`.
+* **Output / Return Value**: Data kategori tersimpan rapi ke database, atau pesan error validasi di bawah input nama kategori.
+* **Kaitan dengan Bagian Lain**: Terhubung ke form `Tambah Kategori Baru` dan `<InputError message={categoryForm.errors.name} />` di `Ingredients/Index.tsx`.
+
+### Fungsi: `IngredientController::store()`, `update()`, & `validateIngredientPayload()` (`app/Http/Controllers/IngredientController.php`)
+* **Tujuan**: Mencegah crash `500` akibat nilai `minimum_stock` melampaui kapasitas `decimal(10, 2)` (`BUG-20`) dan melindungi satuan `unit` bahan agar tidak bisa diganti setelah memiliki riwayat batch (`BUG-19`).
+* **Input / Parameter**: `Request $request` berisi `category_id`, `name`, `unit`, `minimum_stock`, `warning_days`, serta model `$ingredient` opsional saat update.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Memusatkan seluruh aturan validasi di `validateIngredientPayload()` agar tidak ada duplikasi antara `store()` dan `update()`.
+  2. Menambahkan batas `'max:99999999.99'` pada `minimum_stock` beserta pesan error Bahasa Indonesia untuk `minimum_stock`, `warning_days`, dan `unit`.
+  3. Khusus saat `update()`, mengecek `$ingredient->batches()->exists()`; bila bahan sudah memiliki riwayat batch dan input `unit` berbeda dari nilai lama, tolak dengan error validasi `422` pada field `unit`.
+* **Output / Return Value**: Master bahan tersimpan/diperbarui atau error validasi `422` dikembalikan ke antarmuka.
+* **Kaitan dengan Bagian Lain**: Bekerja bersama komponen `<InputError>` baru di `resources/js/Pages/Ingredients/Index.tsx`.
+* **Analogi Kafe**: Kategori kopi tidak boleh diberi label stiker kosong berisi emoji saja tanpa tulisan, dan satuan takaran susu yang sudah terlanjur dipakai berbulan-bulan di nota beli (`botol`) tidak boleh tiba-tiba diganti menjadi `pcs` supaya pembukuan harga modal tidak kacau.
+
+---
+
+## Bugfix #23 — Perbaikan Keamanan, Audit Akun, Anti-BFCache, & Isolasi Dasbor Barista (`BUG-27`, `BUG-28`, `BUG-29`, `BUG-30`)
+
+**Tanggal:** 2 Desember 2026  
+**Ditemukan via:** QA Simulasi `TC-61` s.d. `TC-78`
+
+### 1. Pengetatan Route `GET /dashboard/barista` (`routes/web.php` — `BUG-27` / `TC-63`)
+* **Tujuan**: Memastikan halaman dasbor operasional Barista (`/dashboard/barista`) hanya dapat dibuka oleh `barista` dan `supervisor`, sehingga `owner` yang mengetik URL tersebut langsung ditolak (`403 Forbidden`).
+* **Input / Parameter**: HTTP GET request ke `/dashboard/barista` dari pengguna yang sudah login dengan atribut `role`.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Route `GET /dashboard/barista` (`dashboard.barista`) dipindahkan dari grup umum `auth` ke dalam grup `middleware(['role:barista,supervisor'])` di `routes/web.php`.
+  2. Saat `owner` mencoba mengakses URL tersebut, `RoleMiddleware` memeriksa role dan langsung menghentikan request dengan HTTP `403`.
+  3. `barista` dan `supervisor` tetap menerima halaman `Barista/Dashboard` seperti biasa.
+* **Output / Return Value**: `Inertia\Response` (`200 OK`) untuk Barista/Supervisor, atau HTTP `403 Forbidden` untuk Owner.
+* **Kaitan dengan Bagian Lain**: Konsisten dengan daftar menu grup `OPERASIONAL BAR` di `resources/js/Layouts/AuthenticatedLayout.tsx` dan diuji pada `MasterDataAndDashboardTest.php`.
+* **Analogi Kafe**: Seperti mengunci pintu masuk area belakang mesin espresso agar pemilik kafe (`owner`) yang hanya bertugas memantau pembukuan tidak masuk ke ruang kerja operasional bar.
+
+### 2. Fungsi: `ProfileController::destroy(Request $request)` (`app/Http/Controllers/ProfileController.php` — `BUG-28` / `TC-66`)
+* **Tujuan**: Mencegah server crash HTTP `500` akibat pelanggaran *foreign key* (`restrictOnDelete()`) saat akun staf yang pernah mencatat transaksi mencoba menghapus akunnya sendiri, sekaligus menjaga jejak audit tetap utuh.
+* **Input / Parameter**: `$request` berisi `password` konfirmasi akun aktif (`$request->user()`).
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Memvalidasi `password` pengguna dengan aturan `current_password`.
+  2. **Sebelum** memanggil `Auth::logout()`, mengecek apakah `$user` sudah memiliki catatan di `stockUsages()`, `reportedWasteLogs()`, atau `approvedWasteLogs()`.
+  3. Jika salah satu riwayat ditemukan, menolak permintaan dengan `ValidationException` pada field `account` sehingga sesi tetap login dan muncul pesan penolakan ramah (bukan `500`).
+  4. Jika belum ada riwayat sama sekali, menjalankan `Auth::logout()`, menghapus akun di dalam blok `try/catch (QueryException)` (jika tiba-tiba terbentur constraint DB, login-kan kembali user dan tolak dengan pesan ramah), lalu mengosongkan session, meregenerasi CSRF token, mereset/membersihkan history Inertia, dan redirect ke `/`.
+* **Output / Return Value**: Redirect ke `/profile` dengan error validasi `account` (jika ber-riwayat) atau redirect ke `/` setelah akun bersih terhapus.
+* **Kaitan dengan Bagian Lain**: Terhubung ke modal konfirmasi `DeleteUserForm.tsx`, tabel `stock_usages` & `waste_logs`, dan diuji pada `ProfileTest.php`.
+* **Analogi Kafe**: Seperti karyawan yang pernah menandatangani nota pemakaian susu atau berita acara bahan basi: namanya tidak boleh dihilangkan dari buku arsip kasir supaya catatan keuangan kafe tetap bisa diaudit.
+
+### 3. Komponen: `DeleteUserForm` (`resources/js/Pages/Profile/Partials/DeleteUserForm.tsx` — `BUG-28` / `TC-66`)
+* **Tujuan**: Menampilkan pesan penolakan penghapusan akun (`errors.account`) langsung di dalam modal konfirmasi agar pengguna tidak kebingungan ketika penghapusan ditolak karena riwayat audit.
+* **Input / Parameter**: Props opsional `className` (`string`) serta `errors` validasi Inertia dari `useForm({ password: '' })`.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Saat form modal disubmit via `destroy(route('profile.destroy'))`, jika backend mengembalikan `ValidationException` pada key `account`, Inertia memicu callback `onError` sehingga modal tetap terbuka.
+  2. Komponen membaca `(errors as Record<string, string | undefined>).account` dan menampilkan kotak peringatan merah (`role="alert"`) tepat di dalam modal di atas input password.
+  3. Jika user menekan tombol `Cancel`, `closeModal()` membersihkan seluruh `errors` dan mereset input password.
+* **Output / Return Value**: Elemen JSX section & modal hapus akun dengan kotak error audit yang jelas.
+* **Kaitan dengan Bagian Lain**: Terhubung ke `ProfileController::destroy()`.
+
+### 4. Penutupan Registrasi Publik (`routes/auth.php` & `resources/js/Pages/Welcome.tsx` — `BUG-29` / `TC-67`)
+* **Tujuan**: Menutup celah keamanan agar tamu dari luar kafe tidak dapat mendaftar akun `barista` sendiri lewat halaman `/register`.
+* **Input / Parameter**: Request HTTP `GET /register` dan `POST /register` dari pengguna yang belum login.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Menghapus definisi route `GET /register` (`name('register')`) dan `POST /register` beserta import `RegisteredUserController` dari grup `guest` di `routes/auth.php`.
+  2. Menghapus tautan `<Link href={route('register')}>` dari `resources/js/Pages/Welcome.tsx` agar tidak muncul error runtime Ziggy ketika komponen `Welcome` dirender.
+* **Output / Return Value**: Seluruh akses ke `/register` kini menghasilkan `404 Not Found` dan tidak membuat user baru di database.
+* **Kaitan dengan Bagian Lain**: Diuji di `tests/Feature/Auth/RegistrationTest.php`; halaman login `Login.tsx` memang sudah tidak menampilkan link registrasi.
+* **Analogi Kafe**: Seperti menonaktifkan formulir "Daftar Jadi Pegawai Sendiri" di depan pintu kafe — hanya manajer kafe yang berhak membuatkan akun pegawai resmi.
+
+### 5. Middleware `PreventBackHistory::handle()` (`app/Http/Middleware/PreventBackHistory.php`, `bootstrap/app.php`, `routes/web.php`, `routes/auth.php`) & `AuthenticatedSessionController::destroy()` (`BUG-30` / `TC-71`)
+* **Tujuan**: Memastikan setelah pengguna menekan **"Keluar Sistem"**, menekan tombol **Back (`<-`)** browser tidak lagi menampilkan sisa tampilan halaman privat dari *Back-Forward Cache* (`BFCache`) maupun riwayat SPA Inertia.
+* **Input / Parameter**: `$request` pada rute grup `auth` dan `$next` pipeline middleware.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Middleware `PreventBackHistory` (didaftarkan dengan alias `'nocache'` di `bootstrap/app.php` dan dipasang pada grup `auth` di `routes/web.php` & `routes/auth.php`) mengaktifkan `Inertia::encryptHistory()` saat request berada di konteks aman (`localhost`/`127.0.0.1`/HTTPS) dan meresetnya kembali di blok `finally`.
+  2. Setelah `$next($request)` selesai (termasuk untuk `Inertia::render`, `RedirectResponse`, dan `StreamedResponse` CSV di `DashboardController::export()`), middleware menempelkan header `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`, `Pragma: no-cache`, dan `Expires: Sat, 01 Jan 2000 00:00:00 GMT`.
+  3. Pada `AuthenticatedSessionController::destroy()`, setelah session di-invalidate dan token CSRF diregenerasi, dipanggil `Inertia::encryptHistory(false)` dan `Inertia::clearHistory()` sebelum `redirect('/')` agar browser menghapus kunci dekripsi history di `sessionStorage` saat merender `/login`.
+* **Output / Return Value**: Response HTTP dengan header anti-cache lengkap, serta redirect logout yang memaksa tombol Back memuat ulang dari server dan dialihkan ke `/login`.
+* **Kaitan dengan Bagian Lain**: Terhubung ke tombol `"Keluar Sistem"` di `AuthenticatedLayout.tsx`, `DashboardController::export()`, serta diuji pada `AuthenticationTest.php` & `MasterDataAndDashboardTest.php`.
+* **Analogi Kafe**: Seperti membersihkan papan tulis pesanan dan mengunci pintu terminal kasir saat pergantian shift — karyawan berikutnya tidak bisa mengintip layar shift sebelumnya hanya dengan memutar balik halaman.

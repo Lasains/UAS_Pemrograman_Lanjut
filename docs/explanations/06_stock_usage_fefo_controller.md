@@ -171,3 +171,31 @@ Pagi hari di Bar:
 ---
 
 *Dokumen ini merupakan penjelasan ramah pemula pendamping spesifikasi teknis di [`PLAN_06_STOCK_USAGE_FEFO_CONTROLLER.md`](../Plan%20Backend/PLAN_06_STOCK_USAGE_FEFO_CONTROLLER.md).*
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-01` & `BUG-03`): Perlindungan Batch Kadaluwarsa & Tanggal Pemakaian
+
+### Fungsi: `StockUsageController::index()` (`app/Http/Controllers/StockUsageController.php`)
+* **Tujuan**: Menyajikan hanya batch aktif yang masih layak pakai (`notExpired()`) ke formulir FEFO sekaligus memberi sinyal jumlah batch kadaluwarsa yang perlu dilaporkan ke menu Write-Off.
+* **Input / Parameter**: Tidak ada (mengambil seluruh bahan baku beserta batch aktif layak pakai dari database).
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Memuat daftar `Ingredient` dengan eager-load `batches` yang memakai `->active()->notExpired()->fefoOrder()`.
+  2. Memberi label `is_fefo_recommended = true` hanya pada batch teratas (`index === 0`) dari batch yang masih layak pakai.
+  3. Menghitung `$expiredBatchesCount` dari batch `active()` yang `expiry_date < Carbon::today()`.
+* **Output / Return Value**: `Inertia\Response` ke `Usage/Index` membawa props `ingredients`, `recentUsages`, dan `expiredBatchesCount`.
+* **Kaitan dengan Bagian Lain**: Menghindari munculnya badge `★ REKOMENDASI FEFO` pada bahan kadaluwarsa dan memunculkan banner ajakan `"Lapor Bahan Rusak"` di UI.
+
+### Fungsi: `StockUsageController::store(Request $request)` (`app/Http/Controllers/StockUsageController.php`)
+* **Tujuan**: Menolak pemakaian batch yang sudah melewati tanggal kedaluwarsa (`BUG-01`) dan menolak input `usage_date` di masa depan atau sebelum tanggal terima batch (`BUG-03`).
+* **Input / Parameter**: `Request $request` berisi `ingredient_batch_id`, `quantity_used`, `usage_date` (opsional), `deviation_reason` (opsional), dan `notes` (opsional).
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Memvalidasi format input awal termasuk `'usage_date' => ['nullable', 'date', 'before_or_equal:today']`.
+  2. Di dalam `DB::transaction`, mengunci baris batch (`lockForUpdate()`).
+  3. Mengecek apakah `$batch->status === 'active'` namun `expiry_date < Carbon::today()`; jika ya, transaksi digagalkan dengan `ValidationException` mengarahkan Barista ke `"Lapor Bahan Rusak"`.
+  4. Mengecek status aktif & kecukupan stok, lalu membandingkan `$usageDate` terhadap `$batch->received_date` (menolak jika pemakaian lebih awal daripada tanggal barang diterima).
+  5. Mengambil `$topFefoBatch` menggunakan `->active()->notExpired()->fefoOrder()->first()` untuk menilai kepatuhan FEFO, lalu memotong stok (`exhausted` jika `0`) dan menyimpan `StockUsage`.
+* **Output / Return Value**: `RedirectResponse` kembali ke `stock-usages.index` dengan pesan sukses, atau error validasi `422` jika ditolak.
+* **Kaitan dengan Bagian Lain**: Terhubung dengan `IngredientBatch::scopeNotExpired()`, `Usage/Index.tsx`, serta laporan kepatuhan FEFO pada `DashboardController`.
+* **Analogi Kafe**: Kasir/barista dilarang memindai susu yang tanggal tutupnya sudah lewat kemarin meskipun masih tersisa di kulkas, dan tidak bisa mencatat "saya menyeduh susu ini tanggal 2026 lalu padahal susunya baru dikirim supplier kemarin, atau mencatat pemakaian untuk minggu depan".

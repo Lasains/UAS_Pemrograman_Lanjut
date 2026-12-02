@@ -648,3 +648,18 @@ Berikut adalah rincian teknis per method pada seluruh Model Eloquent yang telah 
 ---
 
 *Dokumen ini adalah panduan pemula yang mendampingi spesifikasi teknis di [`PLAN_02_MODELS_ELOQUENT.md`](../Plan%20Backend/PLAN_02_MODELS_ELOQUENT.md). Untuk kode PHP lengkap setiap model, lihat dokumen teknis tersebut.*
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-01` & `BUG-24`): Pemisahan Filter Batch Layak Pakai (`scopeNotExpired`)
+
+### Fungsi: `scopeNotExpired(Builder $query)` (`app/Models/IngredientBatch.php`)
+* **Tujuan**: Memastikan batch bahan baku yang tanggal kedaluwarsanya sudah lewat hari ini (`expiry_date < hari ini`) tidak pernah muncul di pilihan pemakaian atau rekomendasi FEFO barista, tanpa menghilangkan batch tersebut dari daftar pelaporan bahan rusak (`Lapor Bahan Rusak`) maupun pengawasan Supervisor/Owner.
+* **Input / Parameter**: `$query` (`Illuminate\Database\Eloquent\Builder`) — query Eloquent pada model `IngredientBatch`.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Mempertahankan `scopeActive()` tetap hanya menyaring `status = 'active'` dan `current_stock > 0`.
+  2. Menambahkan kondisi `whereDate('expiry_date', '>=', Carbon::today())` sehingga hanya batch yang belum melewati hari ini yang dianggap layak seduh.
+* **Output / Return Value**: `Builder` query yang sudah memfilter batch belum kadaluwarsa untuk dirangkai bersama `->active()->fefoOrder()`.
+* **Kaitan dengan Bagian Lain**: Dipanggil oleh `StockUsageController::index()`, `StockUsageController::store()`, dan `DashboardController::barista()`. Sementara `WasteLogController::create()`, `IngredientBatchController::index()`, dan `DashboardController::owner()` sengaja tetap memakai `scopeActive()` agar stok basi yang belum dimusnahkan tetap terlihat untuk segera dilaporkan dan diaudit.
+* **Analogi Kafe**: `scopeActive()` berarti "kotak susu yang masih ada di dalam chiller" (termasuk susu basi yang belum sempat dibuang Supervisor), sedangkan `scopeNotExpired()` berarti "kotak susu yang boleh diseduh barista ke cangkir pelanggan".

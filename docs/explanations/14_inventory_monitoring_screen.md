@@ -114,3 +114,29 @@ Bayangkan seorang **Supervisor Gudang** atau **Head Barista** sedang memeriksa s
 
 * **Kaitan dengan Bagian Lain**:
   Ditampilkan pada kotak peringatan estimasi nilai bahan kritis di pojok kanan atas filter.
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-16`, `BUG-13`, `BUG-14`): Sinkronisasi Tab Monitoring & Panduan Batas Edit Batch
+
+### Fungsi & Memo: `getBatchUrgency(batch)`, `filteredIngredients`, & `counts` (`resources/js/Pages/Inventory/Index.tsx`)
+* **Tujuan**: Menghilangkan ketidaksinkronan antara angka badge pada tab filter lampu lalu lintas (`🟢 Aman`, `🟡 Peringatan`, `🔴 Kritis`) dengan baris bahan baku yang tampil di tabel monitoring `/inventory` (`BUG-16`).
+* **Input / Parameter**: Array `ingredients` dan `summaryStats` dari `IngredientBatchController::index()`.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. `getBatchUrgency(batch)` mengekstrak status urgensi tiap batch (`critical` < 3 hari, `warning` 3–7 hari, `safe` > 7 hari).
+  2. `filteredIngredients` menampilkan bahan apabila memenuhi kata kunci pencarian dan — saat tab filter bukan `'all'` — memiliki minimal satu batch aktif yang berstatus sesuai tab (`batches.some(...)`).
+  3. `counts` menghitung jumlah bahan unik yang memiliki minimal satu batch di tiap kategori urgensi agar angka pada badge tab selalu cocok 1:1 dengan jumlah baris tabel, sementara `loss` menghitung total valuasi semua batch `critical`.
+  4. Saat merender daftar rincian batch yang diperluas, array di-kloning dulu dengan `[...ingredient.batches].sort(...)` agar tidak memutasi props secara langsung.
+* **Output / Return Value**: Daftar terfilter konsisten beserta angka badge tab yang akurat.
+* **Kaitan dengan Bagian Lain**: Terhubung dengan `summaryStats` dari `IngredientBatchController::index()`.
+
+### Komponen: `BatchesEdit` (`resources/js/Pages/Batches/Edit.tsx`)
+* **Tujuan**: Memberi batas visual pada form koreksi batch agar Supervisor langsung melihat plafon `initial_stock` saat mengubah `Sisa Stok` (`BUG-13`) serta memaksa `Kode Batch` tidak kosong (`BUG-14`).
+* **Input / Parameter**: `batch: IngredientBatch`, `ingredients: Ingredient[]`.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Menambahkan `required` pada input `Kode Batch` dan `min={0}`, `max={batch.initial_stock}` pada input `Sisa Stok`.
+  2. Menampilkan catatan pembantu *"Maksimal sesuai stok awal: ..."* tepat di bawah input `Sisa Stok`.
+* **Output / Return Value**: Form edit batch dengan petunjuk batas aman yang selaras dengan validasi `UpdateBatchRequest`.
+* **Kaitan dengan Bagian Lain**: Mengirimkan request `PATCH` ke `IngredientBatchController::update()`.
+* **Analogi Kafe**: Jika rak sirup punya 1 botol yang hampir basi minggu ini dan 2 botol yang baru minggu depan, stiker penghitung tab "Peringatan" harus cocok persis dengan jumlah barang yang muncul saat papan saringnya diklik.

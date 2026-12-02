@@ -1,7 +1,7 @@
 import ExpiryBadge from '@/Components/ExpiryBadge';
 import AppLayout from '@/Layouts/AppLayout';
 import { cn } from '@/lib/utils';
-import { Ingredient, Role, UrgencyStatus } from '@/types';
+import { Ingredient, IngredientBatch, Role, UrgencyStatus } from '@/types';
 import { Head, Link, usePage } from '@inertiajs/react';
 import {
     AlertTriangle,
@@ -166,6 +166,15 @@ export default function Index({
         setExpandedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
     };
 
+    const getBatchUrgency = (batch: IngredientBatch): UrgencyStatus => {
+        if (batch.urgency_status) return batch.urgency_status;
+        if (batch.expiry_status) return batch.expiry_status;
+        const days = batch.days_until_expiry ?? 999;
+        if (days < 3) return 'critical';
+        if (days <= 7) return 'warning';
+        return 'safe';
+    };
+
     // Cari batch terdekat expired untuk setiap bahan
     const getNearestBatch = (ingredient: Ingredient) => {
         if (!ingredient.batches || ingredient.batches.length === 0) return null;
@@ -176,7 +185,7 @@ export default function Index({
         return sorted[0];
     };
 
-    // Filter daftar bahan baku
+    // Filter daftar bahan baku (multi-batch presence: cocok jika bahan punya >= 1 batch di status tab)
     const filteredIngredients = useMemo(() => {
         return ingredients.filter((ing) => {
             // Filter pencarian
@@ -190,19 +199,11 @@ export default function Index({
             // Filter tab urgensi
             if (activeFilter === 'all') return true;
 
-            const nearest = getNearestBatch(ing);
-            if (!nearest) return false;
-
-            const days = nearest.days_until_expiry ?? 999;
-            if (activeFilter === 'critical') return days < 3;
-            if (activeFilter === 'warning') return days >= 3 && days <= 7;
-            if (activeFilter === 'safe') return days > 7;
-
-            return true;
+            return ing.batches?.some((b) => getBatchUrgency(b) === activeFilter) ?? false;
         });
     }, [ingredients, searchQuery, activeFilter]);
 
-    // Kalkulasi ringkasan angka lampu lalu lintas
+    // Kalkulasi ringkasan angka lampu lalu lintas per bahan unik (sinkron 1:1 dengan filter tabel)
     const counts = useMemo(() => {
         let safe = 0;
         let warning = 0;
@@ -210,18 +211,16 @@ export default function Index({
         let loss = 0;
 
         ingredients.forEach((ing) => {
-            const nearest = getNearestBatch(ing);
-            if (nearest) {
-                const days = nearest.days_until_expiry ?? 999;
-                if (days < 3) {
-                    critical++;
-                    loss += nearest.current_stock * nearest.cost_per_unit;
-                } else if (days <= 7) {
-                    warning++;
-                } else {
-                    safe++;
+            const batches = ing.batches ?? [];
+            if (batches.some((b) => getBatchUrgency(b) === 'safe')) safe++;
+            if (batches.some((b) => getBatchUrgency(b) === 'warning')) warning++;
+            if (batches.some((b) => getBatchUrgency(b) === 'critical')) critical++;
+
+            batches.forEach((b) => {
+                if (getBatchUrgency(b) === 'critical') {
+                    loss += Number(b.current_stock) * Number(b.cost_per_unit);
                 }
-            }
+            });
         });
 
         return {
@@ -485,7 +484,7 @@ export default function Index({
                                                                 <div className="space-y-2">
                                                                     {ingredient.batches &&
                                                                     ingredient.batches.length > 0 ? (
-                                                                        ingredient.batches
+                                                                        [...ingredient.batches]
                                                                             .sort(
                                                                                 (a, b) =>
                                                                                     new Date(a.expiry_date).getTime() -

@@ -47,6 +47,10 @@ class AuthenticatedSessionController extends Controller
 
         $request->session()->regenerateToken();
 
+        // Hapus kunci dekripsi history Inertia agar halaman privat sebelumnya tidak tampil via tombol Back.
+        Inertia::encryptHistory(false);
+        Inertia::clearHistory();
+
         return redirect('/');
     }
 }

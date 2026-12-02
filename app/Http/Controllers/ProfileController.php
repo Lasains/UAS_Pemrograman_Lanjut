@@ -4,10 +4,12 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\ProfileUpdateRequest;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Redirect;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -51,12 +53,34 @@ class ProfileController extends Controller
 
         $user = $request->user();
 
+        // Tolak hapus permanen sebelum logout agar jejak audit tidak terputus (restrictOnDelete).
+        if (
+            $user->stockUsages()->exists()
+            || $user->reportedWasteLogs()->exists()
+            || $user->approvedWasteLogs()->exists()
+        ) {
+            throw ValidationException::withMessages([
+                'account' => 'Akun tidak dapat dihapus karena masih memiliki riwayat transaksi stok atau laporan bahan rusak untuk menjaga jejak audit.',
+            ]);
+        }
+
         Auth::logout();
 
-        $user->delete();
+        try {
+            $user->delete();
+        } catch (QueryException) {
+            Auth::login($user);
+
+            throw ValidationException::withMessages([
+                'account' => 'Akun tidak dapat dihapus karena masih terhubung dengan catatan audit transaksi.',
+            ]);
+        }
 
         $request->session()->invalidate();
         $request->session()->regenerateToken();
+
+        Inertia::encryptHistory(false);
+        Inertia::clearHistory();
 
         return Redirect::to('/');
     }

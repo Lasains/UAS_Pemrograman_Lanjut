@@ -44,15 +44,14 @@ class IngredientBatchController extends Controller
                 return $ingredient;
             });
 
-        $activeBatches = IngredientBatch::active()->get()
-            ->map(fn (IngredientBatch $b) => $b->append(['expiry_status', 'total_value']));
+        $allActiveBatches = $ingredients->flatMap(fn (Ingredient $i) => $i->batches);
 
         $summaryStats = [
             'totalItems'          => $ingredients->count(),
-            'safeCount'           => $activeBatches->where('expiry_status', 'safe')->count(),
-            'warningCount'        => $activeBatches->where('expiry_status', 'warning')->count(),
-            'criticalCount'       => $activeBatches->where('expiry_status', 'critical')->count(),
-            'estimatedLossRupiah' => (float) $activeBatches->where('expiry_status', 'critical')->sum('total_value'),
+            'safeCount'           => $ingredients->filter(fn (Ingredient $i) => $i->batches->contains('expiry_status', 'safe'))->count(),
+            'warningCount'        => $ingredients->filter(fn (Ingredient $i) => $i->batches->contains('expiry_status', 'warning'))->count(),
+            'criticalCount'       => $ingredients->filter(fn (Ingredient $i) => $i->batches->contains('expiry_status', 'critical'))->count(),
+            'estimatedLossRupiah' => (float) $allActiveBatches->where('expiry_status', 'critical')->sum('total_value'),
         ];
 
         $filters = $request->only(['ingredient_id', 'status', 'expiry', 'search']);
@@ -170,8 +169,23 @@ class IngredientBatchController extends Controller
     {
         try {
             DB::transaction(function () use ($request, $batch) {
-                $batch->update($request->validated());
+                $lockedBatch = IngredientBatch::lockForUpdate()->findOrFail($batch->id);
+                $payload = $request->validated();
+
+                if (array_key_exists('current_stock', $payload) && $lockedBatch->status !== 'disposed') {
+                    $newStock = (float) $payload['current_stock'];
+                    if ($newStock <= 0) {
+                        $payload['current_stock'] = 0;
+                        $payload['status'] = 'exhausted';
+                    } elseif ($lockedBatch->status === 'exhausted') {
+                        $payload['status'] = 'active';
+                    }
+                }
+
+                $lockedBatch->update($payload);
             });
+
+            $batch->refresh();
 
             return redirect()
                 ->route('inventory.index')
@@ -190,25 +204,46 @@ class IngredientBatchController extends Controller
      */
     public function destroy(IngredientBatch $batch): RedirectResponse
     {
-        // Guard 1: Batch yang sudah ada riwayat pemakaian tidak bisa dihapus
-        if ($batch->stockUsages()->exists()) {
-            return redirect()
+        $outcome = DB::transaction(function () use ($batch) {
+            $lockedBatch = IngredientBatch::lockForUpdate()->findOrFail($batch->id);
+
+            // Guard 1: Batch yang sudah ada riwayat pemakaian tidak bisa dihapus
+            if ($lockedBatch->stockUsages()->exists()) {
+                return ['status' => 'has_usages', 'batch_code' => $lockedBatch->batch_code];
+            }
+
+            // Guard 2: Batch yang masih memiliki laporan waste pending tidak boleh diarsipkan
+            if ($lockedBatch->wasteLogs()->where('status', 'pending')->exists()) {
+                return ['status' => 'has_pending_waste', 'batch_code' => $lockedBatch->batch_code];
+            }
+
+            // Guard 3: Batch yang sudah berstatus disposed
+            if ($lockedBatch->status === 'disposed') {
+                return ['status' => 'already_disposed', 'batch_code' => $lockedBatch->batch_code];
+            }
+
+            $lockedBatch->update([
+                'status'        => 'disposed',
+                'current_stock' => 0,
+            ]);
+
+            return ['status' => 'disposed', 'batch_code' => $lockedBatch->batch_code];
+        });
+
+        return match ($outcome['status']) {
+            'has_usages' => redirect()
                 ->back()
-                ->with('error', "Batch {$batch->batch_code} tidak bisa dihapus karena sudah memiliki riwayat pemakaian. Untuk batch yang sudah tidak terpakai, ubah status lewat laporan pemusnahan.");
-        }
-
-        // Guard 2: Batch yang sudah berstatus disposed
-        if ($batch->status === 'disposed') {
-            return redirect()
+                ->with('error', "Batch {$outcome['batch_code']} tidak bisa dihapus karena sudah memiliki riwayat pemakaian. Untuk batch yang sudah tidak terpakai, ubah status lewat laporan pemusnahan."),
+            'has_pending_waste' => redirect()
                 ->back()
-                ->with('info', "Batch {$batch->batch_code} sudah berstatus disposed.");
-        }
-
-        $batch->update(['status' => 'disposed']);
-
-        return redirect()
-            ->route('inventory.index')
-            ->with('success', "Batch {$batch->batch_code} telah diarsipkan (disposed).");
+                ->with('error', "Batch {$outcome['batch_code']} tidak bisa diarsipkan karena masih memiliki laporan bahan rusak berstatus pending. Proses persetujuan terlebih dahulu di Approval Center."),
+            'already_disposed' => redirect()
+                ->back()
+                ->with('warning', "Batch {$outcome['batch_code']} sudah berstatus disposed."),
+            default => redirect()
+                ->route('inventory.index')
+                ->with('success', "Batch {$outcome['batch_code']} telah diarsipkan (disposed) dengan sisa stok 0."),
+        };
     }
 
     /**

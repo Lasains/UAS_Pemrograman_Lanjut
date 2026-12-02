@@ -111,4 +111,109 @@ class StockUsageFefoTest extends TestCase
 
         $response->assertSessionHasErrors('quantity_used');
     }
+
+    public function test_expired_active_batch_cannot_be_used_and_is_excluded_from_fefo_recommendation(): void
+    {
+        $barista = User::factory()->create(['role' => 'barista']);
+        $category = Category::create(['name' => 'Bakery', 'slug' => 'bakery']);
+        $ingredient = Ingredient::create([
+            'category_id'   => $category->id,
+            'name'          => 'Croissant Frozen',
+            'unit'          => 'pcs',
+            'minimum_stock' => 5,
+            'warning_days'  => 3,
+        ]);
+
+        $expiredBatch = IngredientBatch::create([
+            'ingredient_id' => $ingredient->id,
+            'batch_code'    => 'BCH-EXP-01',
+            'initial_stock' => 10,
+            'current_stock' => 10,
+            'received_date' => Carbon::today()->subDays(5),
+            'expiry_date'   => Carbon::today()->subDay(),
+            'cost_per_unit' => 15000,
+            'status'        => 'active',
+        ]);
+
+        $validBatch = IngredientBatch::create([
+            'ingredient_id' => $ingredient->id,
+            'batch_code'    => 'BCH-VALID-02',
+            'initial_stock' => 10,
+            'current_stock' => 10,
+            'received_date' => Carbon::today(),
+            'expiry_date'   => Carbon::today()->addDays(4),
+            'cost_per_unit' => 15000,
+            'status'        => 'active',
+        ]);
+
+        $this->actingAs($barista)
+            ->get(route('stock-usages.index'))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('expiredBatchesCount', 1)
+                ->has('ingredients.0.batches', 1)
+                ->where('ingredients.0.batches.0.id', $validBatch->id)
+                ->where('ingredients.0.batches.0.is_fefo_recommended', true)
+            );
+
+        $this->actingAs($barista)
+            ->post(route('stock-usages.store'), [
+                'ingredient_batch_id' => $expiredBatch->id,
+                'quantity_used'       => 1,
+            ])
+            ->assertSessionHasErrors('ingredient_batch_id');
+
+        $this->assertDatabaseHas('ingredient_batches', [
+            'id'            => $expiredBatch->id,
+            'current_stock' => 10,
+        ]);
+
+        // Valid batch berikutnya dianggap patuh FEFO tanpa deviation_reason
+        $this->actingAs($barista)
+            ->post(route('stock-usages.store'), [
+                'ingredient_batch_id' => $validBatch->id,
+                'quantity_used'       => 2,
+            ])
+            ->assertRedirect(route('stock-usages.index'));
+
+        $this->assertDatabaseHas('stock_usages', [
+            'ingredient_batch_id' => $validBatch->id,
+            'is_fefo_compliant'   => true,
+        ]);
+    }
+
+    public function test_usage_date_cannot_be_in_future_or_before_received_date(): void
+    {
+        $barista = User::factory()->create(['role' => 'barista']);
+        [$olderBatch] = $this->seedIngredientWithTwoBatches();
+
+        $this->actingAs($barista)
+            ->post(route('stock-usages.store'), [
+                'ingredient_batch_id' => $olderBatch->id,
+                'quantity_used'       => 100,
+                'usage_date'          => Carbon::today()->addDays(5)->toDateString(),
+            ])
+            ->assertSessionHasErrors('usage_date');
+
+        $this->actingAs($barista)
+            ->post(route('stock-usages.store'), [
+                'ingredient_batch_id' => $olderBatch->id,
+                'quantity_used'       => 100,
+                'usage_date'          => Carbon::today()->subDays(10)->toDateString(),
+            ])
+            ->assertSessionHasErrors('usage_date');
+    }
+
+    public function test_owner_cannot_access_stock_usage_routes(): void
+    {
+        $owner = User::factory()->create(['role' => 'owner']);
+        [$olderBatch] = $this->seedIngredientWithTwoBatches();
+
+        $this->actingAs($owner)->get(route('stock-usages.index'))->assertForbidden();
+        $this->actingAs($owner)->get(route('stock-usages.create'))->assertForbidden();
+        $this->actingAs($owner)->post(route('stock-usages.store'), [
+            'ingredient_batch_id' => $olderBatch->id,
+            'quantity_used'       => 50,
+        ])->assertForbidden();
+    }
 }

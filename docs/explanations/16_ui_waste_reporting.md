@@ -56,3 +56,21 @@
   3. Jika valid: Menghasilkan kode tiket baru (`TKT-WO-XXXXXX`), memasukkannya ke dalam tabel riwayat kanan dengan status `pending`, dan mengosongkan form.
 * **Output / Return Value**: Mengirimkan request tiket pelaporan ke controller `WasteDisposalController.php`.
 * **Kaitan dengan Bagian Lain**: Muncul di *Approval Center* pada modul Supervisor.
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-09`): Proteksi Double-Click Approval Center
+
+### Fungsi: `handleDecision(id, action)` pada `WasteIndex` (`resources/js/Pages/Waste/Index.tsx`)
+* **Tujuan**: Mencegah Supervisor menekan tombol `"Setujui"` atau `"Tolak"` berkali-kali saat request jaringan sedang berlangsung (`BUG-09`).
+* **Input / Parameter**:
+  * `id: number`: ID tiket `WasteLog` yang sedang diproses.
+  * `action: 'approve' | 'reject'`: Keputusan Supervisor atas tiket tersebut.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Mengecek state `processingId` dan `submittingRef.current` di awal handler agar klik kedua dalam hitungan milidetik langsung diabaikan.
+  2. Mengunci seluruh tombol aksi (`disabled={processingId !== null}`) dan mengubah teks tombol tiket aktif menjadi `"Memproses..."`.
+  3. Mengirim `router.patch` ke rute `waste-logs.approve` atau `waste-logs.reject` dengan `preserveScroll: true`, lalu membuka kembali kunci pada callback `onFinish`.
+* **Output / Return Value**: Request PATCH tunggal tanpa double-submit.
+* **Kaitan dengan Bagian Lain**: Berpasangan dengan penguncian database `lockForUpdate()` pada `WasteLogController::approve()` dan `reject()`.
+* **Analogi Kafe**: Sama seperti menonaktifkan sementara tombol stempel tanda tangan begitu Supervisor menekannya satu kali sampai sistem selesai mencatat persetujuan di buku kas.

@@ -1,4 +1,5 @@
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
+import { formatAxisRupiah, formatRupiahKpi, truncateChartLabel } from '@/lib/utils';
 import { WasteLog } from '@/types/inventory';
 import { Head } from '@inertiajs/react';
 import { Download, TrendingDown } from 'lucide-react';
@@ -56,40 +57,54 @@ export default function AnalyticsIndex({
                 </div>
 
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4">
+                    <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 min-w-0 overflow-hidden">
                         <p className="text-xs text-rose-800">Total Kerugian Approved</p>
-                        <p className="text-xl font-bold text-rose-900 mt-1">
-                            Rp {Math.round(totalWasteLoss).toLocaleString('id-ID')}
+                        <p
+                            title={`Rp ${Math.round(totalWasteLoss).toLocaleString('id-ID')}`}
+                            className="text-lg sm:text-xl font-bold text-rose-900 mt-1 break-words [overflow-wrap:anywhere]"
+                        >
+                            {formatRupiahKpi(totalWasteLoss)}
                         </p>
                     </div>
-                    <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4">
+                    <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 min-w-0 overflow-hidden">
                         <p className="text-xs text-amber-800">Laporan Pending</p>
                         <p className="text-2xl font-bold text-amber-900 mt-1">{pendingCount}</p>
                     </div>
-                    <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4">
+                    <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 min-w-0 overflow-hidden">
                         <p className="text-xs text-emerald-800">Pemakaian Patuh FEFO</p>
                         <p className="text-2xl font-bold text-emerald-900 mt-1">
                             {compliantCount} / {totalUsages}
                         </p>
                     </div>
-                    <div className="rounded-2xl bg-surface-container border border-surface-border p-4">
+                    <div className="rounded-2xl bg-surface-container border border-surface-border p-4 min-w-0 overflow-hidden">
                         <p className="text-xs text-content-medium">Total Deviasi FEFO</p>
                         <p className="text-2xl font-bold text-content-high mt-1">{deviationCount}</p>
                     </div>
                 </div>
 
-                <div className="rounded-2xl bg-surface-container border border-surface-border p-6 space-y-4">
+                <div className="rounded-2xl bg-surface-container border border-surface-border p-6 space-y-4 min-w-0">
                     <h2 className="text-sm font-bold text-content-high">Kerugian Waste per Bahan (Rp)</h2>
                     {wasteByIngredient.length === 0 ? (
                         <p className="text-xs text-content-medium">Belum ada data kerugian waste yang disetujui.</p>
                     ) : (
-                        <div className="h-64">
+                        <div className="h-64 w-full min-w-0">
                             <ResponsiveContainer width="100%" height="100%">
-                                <BarChart data={wasteByIngredient}>
+                                <BarChart data={wasteByIngredient} margin={{ top: 8, right: 16, left: 8, bottom: 8 }}>
                                     <CartesianGrid strokeDasharray="3 3" />
-                                    <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                                    <YAxis tick={{ fontSize: 12 }} />
-                                    <Tooltip />
+                                    <XAxis
+                                        dataKey="name"
+                                        tick={{ fontSize: 12 }}
+                                        tickFormatter={(val) => truncateChartLabel(String(val ?? ''), 14)}
+                                    />
+                                    <YAxis
+                                        width={72}
+                                        tick={{ fontSize: 12 }}
+                                        tickFormatter={(val) => formatAxisRupiah(Number(val ?? 0))}
+                                    />
+                                    <Tooltip
+                                        formatter={(val) => `Rp ${Math.round(Number(val ?? 0)).toLocaleString('id-ID')}`}
+                                        wrapperStyle={{ maxWidth: '280px', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                                    />
                                     <Bar dataKey="total_loss" fill="#E11D48" radius={[6, 6, 0, 0]} />
                                 </BarChart>
                             </ResponsiveContainer>
@@ -118,16 +133,16 @@ export default function AnalyticsIndex({
                                 <tbody className="divide-y divide-surface-border">
                                     {recentWastes.map((w) => (
                                         <tr key={w.id}>
-                                            <td className="px-4 py-3 font-semibold text-content-high">
+                                            <td className="px-4 py-3 font-semibold text-content-high max-w-[220px] [overflow-wrap:anywhere]">
                                                 {w.batch?.ingredient?.name ?? '-'} ({w.batch?.batch_code})
                                             </td>
                                             <td className="px-4 py-3">
                                                 {Number(w.waste_quantity).toLocaleString('id-ID')} {w.batch?.ingredient?.unit ?? ''}
                                             </td>
-                                            <td className="px-4 py-3 font-bold text-rose-700">
+                                            <td className="px-4 py-3 font-bold text-rose-700 whitespace-nowrap">
                                                 Rp {Math.round(Number(w.financial_loss)).toLocaleString('id-ID')}
                                             </td>
-                                            <td className="px-4 py-3">{w.reason}</td>
+                                            <td className="px-4 py-3 max-w-[240px] [overflow-wrap:anywhere]">{w.reason}</td>
                                             <td className="px-4 py-3">{w.approver?.name ?? '-'}</td>
                                         </tr>
                                     ))}

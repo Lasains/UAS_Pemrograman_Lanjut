@@ -1,8 +1,9 @@
 import ExpiryBadge from '@/Components/ExpiryBadge';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { StockUsage, UrgencyStatus } from '@/types/inventory';
-import { Head, Link } from '@inertiajs/react';
+import { Head, Link, router } from '@inertiajs/react';
 import { AlertTriangle, Coffee, Flame, History, PackagePlus } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 
 interface BarHealthItem {
     id: number;
@@ -17,8 +18,19 @@ interface BarHealthItem {
     status: UrgencyStatus;
 }
 
+interface ExpiredBatchItem {
+    id: number;
+    batch_code: string;
+    ingredient: string;
+    unit: string;
+    current_stock: number;
+    expiry_date: string;
+    days_until: number;
+}
+
 interface BaristaDashboardProps {
     healthItems?: BarHealthItem[];
+    expiredBatches?: ExpiredBatchItem[];
     todayUsages?: StockUsage[];
     stats?: {
         active_batches_count: number;
@@ -30,9 +42,40 @@ interface BaristaDashboardProps {
 
 export default function BaristaDashboard({
     healthItems = [],
+    expiredBatches = [],
     todayUsages = [],
     stats = { active_batches_count: 0, critical_count: 0, warning_count: 0, today_usages_count: 0 },
 }: BaristaDashboardProps) {
+    const reloadingRef = useRef(false);
+
+    useEffect(() => {
+        const reloadDashboard = () => {
+            if (document.visibilityState === 'hidden' || reloadingRef.current) return;
+            reloadingRef.current = true;
+            router.reload({
+                only: ['healthItems', 'expiredBatches', 'todayUsages', 'stats'],
+                onFinish: () => {
+                    reloadingRef.current = false;
+                },
+            });
+        };
+
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                reloadDashboard();
+            }
+        };
+
+        window.addEventListener('focus', reloadDashboard);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        const intervalId = window.setInterval(reloadDashboard, 30000);
+
+        return () => {
+            window.removeEventListener('focus', reloadDashboard);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            window.clearInterval(intervalId);
+        };
+    }, []);
     return (
         <AuthenticatedLayout
             header={
@@ -88,6 +131,43 @@ export default function BaristaDashboard({
                         Lapor Bahan Rusak
                     </Link>
                 </div>
+
+                {expiredBatches.length > 0 && (
+                    <section className="rounded-2xl border border-rose-300 bg-rose-50 p-5 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-rose-900">
+                                <AlertTriangle className="w-4 h-4 text-rose-700" />
+                                <span>
+                                    Perhatian: {expiredBatches.length} Batch Sudah Kedaluwarsa — Dilarang Diseduh
+                                </span>
+                            </div>
+                            <Link
+                                href={route('waste-logs.create')}
+                                className="inline-flex items-center justify-center rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
+                            >
+                                Lapor Bahan Rusak
+                            </Link>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                            {expiredBatches.map((batch) => (
+                                <div
+                                    key={batch.id}
+                                    className="rounded-xl border border-rose-200 bg-white px-3.5 py-2.5 text-xs flex items-center justify-between gap-2"
+                                >
+                                    <div className="min-w-0">
+                                        <p className="font-bold text-rose-900 truncate">{batch.ingredient}</p>
+                                        <p className="text-rose-700 font-mono">
+                                            {batch.batch_code} • {batch.current_stock.toLocaleString('id-ID')} {batch.unit}
+                                        </p>
+                                    </div>
+                                    <span className="shrink-0 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-800">
+                                        Lewat {Math.abs(batch.days_until)} hr ({batch.expiry_date})
+                                    </span>
+                                </div>
+                            ))}
+                        </div>
+                    </section>
+                )}
 
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                     <section className="lg:col-span-7 rounded-2xl bg-surface-container border border-surface-border p-6 space-y-4">

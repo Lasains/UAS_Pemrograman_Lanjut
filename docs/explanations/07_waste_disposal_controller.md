@@ -178,3 +178,42 @@ Supervisor Sari datang ke chiller untuk memeriksa fisik
 ---
 
 *Dokumen ini merupakan penjelasan ramah pemula pendamping spesifikasi teknis di [`PLAN_07_WASTE_DISPOSAL_CONTROLLER.md`](../Plan%20Backend/PLAN_07_WASTE_DISPOSAL_CONTROLLER.md).*
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-06`, `BUG-07`, `BUG-09`, `BUG-10`): Penguncian Antrean Pending & Re-Validasi Approval
+
+### Fungsi: `WasteLogController::store(Request $request)` (`app/Http/Controllers/WasteLogController.php`)
+* **Tujuan**: Mencegah laporan bahan rusak ganda/bertumpuk (`pending` > 1 tiket) pada batch yang sama baik lewat pengiriman berurutan maupun double-tab konkuren (`BUG-06`, `BUG-10`).
+* **Input / Parameter**: `Request $request` berisi `ingredient_batch_id`, `waste_quantity`, dan `reason`.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Memvalidasi input dasar (`ingredient_batch_id`, `waste_quantity >= 0.01`, `reason`).
+  2. Membuka `DB::transaction` dan mengunci baris batch tujuan dengan `IngredientBatch::lockForUpdate()`.
+  3. Memastikan batch berstatus `active` dan `waste_quantity <= current_stock`.
+  4. Memeriksa apakah sudah ada `WasteLog` berstatus `pending` untuk batch tersebut; jika ada, transaksi ditolak dengan error validasi `422`.
+  5. Menghitung estimasi `financial_loss` (`waste_quantity * cost_per_unit`) lalu menyimpan laporan baru berstatus `pending`.
+* **Output / Return Value**: `RedirectResponse` ke `waste-logs.create` dengan pesan sukses atau error validasi pada `ingredient_batch_id`/`waste_quantity`.
+* **Kaitan dengan Bagian Lain**: Bekerja bersama guard `IngredientBatchController::destroy()` dan modal konfirmasi di `Waste/Create.tsx`.
+
+### Fungsi: `WasteLogController::approve(Request $request, WasteLog $wasteLog)` (`app/Http/Controllers/WasteLogController.php`)
+* **Tujuan**: Mencegah *over-approval* dan kerugian finansial ganda ketika stok batch sudah berubah atau status batch tidak lagi aktif sebelum tombol `"Setujui"` ditekan (`BUG-07`).
+* **Input / Parameter**: `Request $request` (user Supervisor), `WasteLog $wasteLog` (tiket target).
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Di dalam `DB::transaction`, mengunci `$lockedLog` (`lockForUpdate()`). Jika status bukan `pending`, kembalikan `already_processed`.
+  2. Mengunci baris batch induk `$batch = IngredientBatch::lockForUpdate()`.
+  3. Memastikan `$batch->status === 'active'` dan `$batch->current_stock >= $lockedLog->waste_quantity`; bila tidak terpenuhi, approval dibatalkan dengan pesan error tanpa memotong stok atau mencatat kerugian fiktif.
+  4. Mengubah status log menjadi `approved` (dengan `approved_by` dan `financial_loss`), menolkan `current_stock` batch menjadi `0` dengan status `disposed`, serta otomatis mengubah sisa tiket `pending` lain pada batch yang sama menjadi `rejected`.
+* **Output / Return Value**: `RedirectResponse` membawa flash `success`, `warning`, atau `error`.
+* **Kaitan dengan Bagian Lain**: Terhubung langsung ke kolom total kerugian pada `DashboardController::owner()` dan `analytics()`.
+
+### Fungsi: `WasteLogController::reject(Request $request, WasteLog $wasteLog)` (`app/Http/Controllers/WasteLogController.php`)
+* **Tujuan**: Menutup potensi *race condition* ketika dua Supervisor menekan `"Setujui"` dan `"Tolak"` pada milidetik yang sama (`BUG-09` / catatan `TC-20`).
+* **Input / Parameter**: `Request $request` (Supervisor), `WasteLog $wasteLog`.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Membungkus proses dalam `DB::transaction` dan mengunci baris `WasteLog::lockForUpdate()`.
+  2. Mengecek apakah `$lockedLog->status === 'pending'`; jika sudah berubah oleh proses lain, menolak dengan pesan peringatan.
+  3. Menetapkan `approved_by` dan `status = 'rejected'` tanpa mengubah stok batch.
+* **Output / Return Value**: `RedirectResponse` dengan flash `success` atau `warning`.
+* **Kaitan dengan Bagian Lain**: Berpasangan dengan penguncian tombol (`disabled={processingId !== null}`) di `resources/js/Pages/Waste/Index.tsx`.
+* **Analogi Kafe**: Satu karton susu rusak hanya boleh punya satu formulir berita acara aktif (tidak boleh ada dua formulir kembar untuk kerusakan yang sama); sebelum Supervisor menandatangani pembuangan, ia mengecek ulang ke dalam kulkas apakah susunya benar-benar masih ada sebanyak yang tertulis di formulir.

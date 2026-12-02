@@ -49,6 +49,8 @@ export default function DeleteUserForm({
         reset();
     };
 
+    const accountError = (errors as Record<string, string | undefined>).account;
+
     return (
         <section className={`space-y-6 ${className}`}>
             <header>
@@ -80,6 +82,15 @@ export default function DeleteUserForm({
                         password to confirm you would like to permanently delete
                         your account.
                     </p>
+
+                    {accountError && (
+                        <div
+                            role="alert"
+                            className="mt-4 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+                        >
+                            {accountError}
+                        </div>
+                    )}
 
                     <div className="mt-6">
                         <InputLabel

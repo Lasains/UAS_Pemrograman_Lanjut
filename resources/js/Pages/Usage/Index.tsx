@@ -4,16 +4,21 @@ import Modal from '@/Components/Modal';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { cn } from '@/lib/utils';
 import { Ingredient, IngredientBatch, StockUsage } from '@/types/inventory';
-import { Head, useForm } from '@inertiajs/react';
+import { Head, Link, useForm } from '@inertiajs/react';
 import { AlertTriangle, CheckCircle2, Flame, History, Sparkles } from 'lucide-react';
-import { FormEventHandler, useMemo, useState } from 'react';
+import { FormEventHandler, useEffect, useMemo, useState } from 'react';
 
 interface UsageIndexProps {
     ingredients: Ingredient[];
     recentUsages: StockUsage[];
+    expiredBatchesCount?: number;
 }
 
-export default function UsageIndex({ ingredients = [], recentUsages = [] }: UsageIndexProps) {
+export default function UsageIndex({
+    ingredients = [],
+    recentUsages = [],
+    expiredBatchesCount = 0,
+}: UsageIndexProps) {
     const ingredientsWithStock = useMemo(
         () => ingredients.filter((i) => (i.batches?.length ?? 0) > 0),
         [ingredients],
@@ -41,6 +46,17 @@ export default function UsageIndex({ ingredients = [], recentUsages = [] }: Usag
     const selectedBatch = batches.find((b) => String(b.id) === String(data.ingredient_batch_id)) ?? topFefoBatch;
     const isDeviating = Boolean(topFefoBatch && selectedBatch && selectedBatch.id !== topFefoBatch.id);
 
+    useEffect(() => {
+        const stillValid = batches.some((b) => String(b.id) === String(data.ingredient_batch_id));
+        if (!stillValid) {
+            setData((prev) => ({
+                ...prev,
+                ingredient_batch_id: topFefoBatch ? String(topFefoBatch.id) : '',
+                deviation_reason: '',
+            }));
+        }
+    }, [ingredients, selectedIngredientId, batches, topFefoBatch, data.ingredient_batch_id]);
+
     const handleIngredientChange = (id: number) => {
         setSelectedIngredientId(id);
         const ing = ingredientsWithStock.find((i) => i.id === id);
@@ -66,6 +82,7 @@ export default function UsageIndex({ ingredients = [], recentUsages = [] }: Usag
 
     const submit: FormEventHandler = (e) => {
         e.preventDefault();
+        if (processing) return;
         if (isDeviating && !data.deviation_reason.trim()) {
             setShowDeviationModal(true);
             return;
@@ -76,10 +93,12 @@ export default function UsageIndex({ ingredients = [], recentUsages = [] }: Usag
     };
 
     const confirmDeviationAndSubmit = () => {
-        if (!data.deviation_reason.trim()) return;
-        setShowDeviationModal(false);
+        if (processing || !data.deviation_reason.trim()) return;
         post(route('stock-usages.store'), {
-            onSuccess: () => reset('quantity_used', 'deviation_reason', 'notes'),
+            onSuccess: () => {
+                setShowDeviationModal(false);
+                reset('quantity_used', 'deviation_reason', 'notes');
+            },
         });
     };
 
@@ -114,6 +133,23 @@ export default function UsageIndex({ ingredients = [], recentUsages = [] }: Usag
                         </div>
                     </div>
                 </div>
+
+                {expiredBatchesCount > 0 && (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-rose-300 bg-rose-50 px-5 py-3.5 text-xs text-rose-900">
+                        <div className="flex items-center gap-2.5">
+                            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-700" />
+                            <span>
+                                Terdapat <strong>{expiredBatchesCount} batch kedaluwarsa</strong> yang dikeluarkan dari daftar pemakaian FEFO dan dilarang digunakan.
+                            </span>
+                        </div>
+                        <Link
+                            href={route('waste-logs.create')}
+                            className="inline-flex items-center justify-center rounded-lg bg-rose-700 px-3 py-1.5 font-semibold text-white hover:bg-rose-800 shrink-0"
+                        >
+                            Lapor Bahan Rusak
+                        </Link>
+                    </div>
+                )}
 
                 {ingredientsWithStock.length === 0 ? (
                     <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-900">
@@ -300,7 +336,13 @@ export default function UsageIndex({ ingredients = [], recentUsages = [] }: Usag
                 )}
             </div>
 
-            <Modal show={showDeviationModal} onClose={() => setShowDeviationModal(false)} maxWidth="md">
+            <Modal
+                show={showDeviationModal}
+                onClose={() => {
+                    if (!processing) setShowDeviationModal(false);
+                }}
+                maxWidth="md"
+            >
                 <div className="p-6 space-y-4">
                     <div className="flex items-center gap-2.5 text-amber-700">
                         <AlertTriangle className="w-5 h-5" />
@@ -310,28 +352,35 @@ export default function UsageIndex({ ingredients = [], recentUsages = [] }: Usag
                         Batch <strong>{selectedBatch?.batch_code}</strong> bukan prioritas FEFO teratas (
                         <strong>{topFefoBatch?.batch_code}</strong>). Masukkan alasan deviasi untuk melanjutkan.
                     </p>
-                    <textarea
-                        rows={3}
-                        value={data.deviation_reason}
-                        onChange={(e) => setData('deviation_reason', e.target.value)}
-                        placeholder="Tuliskan alasan mengapa tidak memakai batch teratas..."
-                        className="w-full rounded-xl border border-surface-border p-3 text-sm"
-                    />
+                    <div>
+                        <textarea
+                            rows={3}
+                            value={data.deviation_reason}
+                            onChange={(e) => setData('deviation_reason', e.target.value)}
+                            placeholder="Tuliskan alasan mengapa tidak memakai batch teratas..."
+                            className="w-full rounded-xl border border-surface-border p-3 text-sm"
+                        />
+                        <InputError
+                            message={errors.deviation_reason || errors.quantity_used || errors.ingredient_batch_id}
+                            className="mt-1"
+                        />
+                    </div>
                     <div className="flex justify-end gap-2">
                         <button
                             type="button"
+                            disabled={processing}
                             onClick={() => setShowDeviationModal(false)}
-                            className="px-4 py-2 rounded-lg border border-surface-border text-xs font-semibold"
+                            className="px-4 py-2 rounded-lg border border-surface-border text-xs font-semibold disabled:opacity-50"
                         >
                             Tutup
                         </button>
                         <button
                             type="button"
-                            disabled={!data.deviation_reason.trim()}
+                            disabled={!data.deviation_reason.trim() || processing}
                             onClick={confirmDeviationAndSubmit}
-                            className="px-4 py-2 rounded-lg bg-amber-600 text-white text-xs font-semibold disabled:opacity-50"
+                            className="px-4 py-2 rounded-lg bg-amber-600 text-white text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                            Konfirmasi &amp; Simpan
+                            {processing ? 'Menyimpan...' : 'Konfirmasi & Simpan'}
                         </button>
                     </div>
                 </div>

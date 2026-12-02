@@ -3,6 +3,7 @@ import { cn } from '@/lib/utils';
 import { Role, WasteLog } from '@/types/inventory';
 import { Head, router, usePage } from '@inertiajs/react';
 import { CheckCircle2, CheckSquare, XCircle } from 'lucide-react';
+import { useRef, useState } from 'react';
 
 interface WasteIndexProps {
     wasteLogs: {
@@ -23,17 +24,28 @@ interface WasteIndexProps {
 export default function WasteIndex({ wasteLogs, summary, filters }: WasteIndexProps) {
     const userRole = (usePage().props.auth as { user: { role: Role } }).user.role;
     const isSupervisor = userRole === 'supervisor';
+    const [processingId, setProcessingId] = useState<number | null>(null);
+    const submittingRef = useRef(false);
 
     const handleFilter = (status: string) => {
         router.get(route('waste-logs.index'), status ? { status } : {}, { preserveState: true });
     };
 
-    const handleApprove = (id: number) => {
-        router.patch(route('waste-logs.approve', id));
-    };
-
-    const handleReject = (id: number) => {
-        router.patch(route('waste-logs.reject', id));
+    const handleDecision = (id: number, action: 'approve' | 'reject') => {
+        if (submittingRef.current || processingId !== null) return;
+        submittingRef.current = true;
+        setProcessingId(id);
+        router.patch(
+            route(`waste-logs.${action}`, id),
+            {},
+            {
+                preserveScroll: true,
+                onFinish: () => {
+                    submittingRef.current = false;
+                    setProcessingId(null);
+                },
+            },
+        );
     };
 
     return (
@@ -162,16 +174,18 @@ export default function WasteIndex({ wasteLogs, summary, filters }: WasteIndexPr
                                                         <div className="inline-flex gap-2">
                                                             <button
                                                                 type="button"
-                                                                onClick={() => handleApprove(log.id)}
-                                                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                                                                disabled={processingId !== null}
+                                                                onClick={() => handleDecision(log.id, 'approve')}
+                                                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed"
                                                             >
                                                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                                                Setujui
+                                                                {processingId === log.id ? 'Memproses...' : 'Setujui'}
                                                             </button>
                                                             <button
                                                                 type="button"
-                                                                onClick={() => handleReject(log.id)}
-                                                                className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-700"
+                                                                disabled={processingId !== null}
+                                                                onClick={() => handleDecision(log.id, 'reject')}
+                                                                className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed"
                                                             >
                                                                 <XCircle className="w-3.5 h-3.5" />
                                                                 Tolak

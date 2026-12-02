@@ -19,10 +19,27 @@ class DashboardController extends Controller
     public function barista(): Response
     {
         $activeBatches = IngredientBatch::active()
+            ->notExpired()
             ->fefoOrder()
             ->with('ingredient.category')
             ->get()
             ->map(fn (IngredientBatch $batch) => $batch->append(['expiry_status', 'urgency_status', 'days_until_expiry', 'total_value']));
+
+        $expiredBatches = IngredientBatch::active()
+            ->whereDate('expiry_date', '<', Carbon::today())
+            ->fefoOrder()
+            ->with('ingredient')
+            ->get()
+            ->map(fn (IngredientBatch $batch) => [
+                'id'            => $batch->id,
+                'batch_code'    => $batch->batch_code,
+                'ingredient'    => $batch->ingredient?->name ?? '-',
+                'unit'          => $batch->ingredient?->unit ?? 'unit',
+                'current_stock' => (float) $batch->current_stock,
+                'expiry_date'   => $batch->expiry_date->toDateString(),
+                'days_until'    => $batch->days_until_expiry,
+            ])
+            ->values();
 
         $healthItems = $activeBatches
             ->groupBy('ingredient_id')
@@ -60,9 +77,10 @@ class DashboardController extends Controller
         ];
 
         return Inertia::render('Barista/Dashboard', [
-            'healthItems' => $healthItems,
-            'todayUsages' => $todayUsages,
-            'stats'       => $stats,
+            'healthItems'    => $healthItems,
+            'expiredBatches' => $expiredBatches,
+            'todayUsages'    => $todayUsages,
+            'stats'          => $stats,
         ]);
     }
 
@@ -176,13 +194,13 @@ class DashboardController extends Controller
                 fputcsv($handle, [
                     $log->id,
                     $log->updated_at?->toDateTimeString(),
-                    $log->batch?->batch_code ?? '-',
-                    $log->batch?->ingredient?->name ?? '-',
+                    $this->sanitizeCsvCell($log->batch?->batch_code),
+                    $this->sanitizeCsvCell($log->batch?->ingredient?->name),
                     $log->waste_quantity,
                     $log->financial_loss,
-                    $log->reason,
-                    $log->reporter?->name ?? '-',
-                    $log->approver?->name ?? '-',
+                    $this->sanitizeCsvCell($log->reason),
+                    $this->sanitizeCsvCell($log->reporter?->name),
+                    $this->sanitizeCsvCell($log->approver?->name),
                 ]);
             }
 
@@ -190,5 +208,21 @@ class DashboardController extends Controller
         }, $filename, [
             'Content-Type' => 'text/csv; charset=UTF-8',
         ]);
+    }
+
+    /**
+     * Sanitasi sel CSV untuk mencegah CSV Formula Injection (=, +, -, @, tab, CR).
+     */
+    private function sanitizeCsvCell(?string $value): string
+    {
+        if ($value === null || $value === '') {
+            return '-';
+        }
+
+        if (preg_match('/^(?:[\x00-\x20]*[=+\-@]|[\t\r])/', $value) === 1) {
+            return "'" . $value;
+        }
+
+        return $value;
     }
 }

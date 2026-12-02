@@ -75,6 +75,14 @@ class IngredientBatch extends Model
     }
 
     /**
+     * Scope: Filter batch yang belum melewati tanggal kedaluwarsa.
+     */
+    public function scopeNotExpired(Builder $query): Builder
+    {
+        return $query->whereDate('expiry_date', '>=', Carbon::today());
+    }
+
+    /**
      * Scope: Urutkan batch berdasarkan tanggal kedaluwarsa terdekat (FEFO).
      */
     public function scopeFefoOrder(Builder $query): Builder

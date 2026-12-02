@@ -420,3 +420,52 @@ Menjaga konsistensi data sebelum masuk ke method `update()` di `IngredientBatchC
 ---
 
 *Dokumen ini mendampingi spesifikasi teknis di [`PLAN_05_BATCH_RESTOCK_CONTROLLER.md`](../Plan%20Backend/PLAN_05_BATCH_RESTOCK_CONTROLLER.md). Untuk kode PHP lengkap, lihat dokumen teknis tersebut.*
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-08`, `BUG-12`, `BUG-13`, `BUG-14`, `BUG-15`, `BUG-16`): Integritas Edit, Arsip & Sinkronisasi Monitoring Batch
+
+### Fungsi: `UpdateBatchRequest::rules()`, `prepareForValidation()`, dan `after()` (`app/Http/Requests/UpdateBatchRequest.php`)
+* **Tujuan**: Menjaga konsistensi data koreksi batch meski request dikirim secara partial (`PATCH`), menolak `batch_code` kosong (`BUG-14`), menolak `expiry_date` kadaluwarsa atau `received_date >= expiry_date` (`BUG-12`), dan melarang `current_stock > initial_stock` (`BUG-13`).
+* **Input / Parameter**: Data `PATCH` dari formulir koreksi batch (atau API partial).
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Menghapus rule `'nullable'` dari `'batch_code'` dan menggantinya dengan `'required'` + pesan kustom agar string kosong tidak memicu error database `NOT NULL`.
+  2. `prepareForValidation()` menormalisasi `batch_code` menjadi huruf kapital tanpa spasi tepi.
+  3. `after()` mengambil model `$batch` dari route sebagai nilai fallback bila salah satu kolom tanggal atau stok tidak dikirim pada partial `PATCH`:
+     * Memastikan `effectiveExpiry > effectiveReceived`.
+     * Menolak perubahan `expiry_date <= hari ini` untuk batch berstatus `'active'`.
+     * Memastikan `effectiveCurrent <= effectiveInitial`.
+* **Output / Return Value**: Lolos ke controller bila valid, atau mengembalikan HTTP `422` dengan pesan error di masing-masing kolom terkait.
+* **Kaitan dengan Bagian Lain**: Melindungi method `IngredientBatchController::update()` dan menampilkan error spesifik di `resources/js/Pages/Batches/Edit.tsx`.
+
+### Fungsi: `IngredientBatchController::index()` (`app/Http/Controllers/IngredientBatchController.php`)
+* **Tujuan**: Menyelaraskan penghitungan `summaryStats` (`safeCount`, `warningCount`, `criticalCount`) per **bahan unik** dengan filter tabel `Inventory/Index.tsx` (`BUG-16`), sementara `estimatedLossRupiah` tetap menjumlahkan seluruh batch kritis.
+* **Input / Parameter**: `Request $request` (filter opsional).
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Memuat semua `Ingredient` beserta koleksi `batches` aktifnya (`active()->fefoOrder()`).
+  2. Menghitung `safeCount`, `warningCount`, dan `criticalCount` berdasarkan jumlah bahan baku yang memiliki minimal satu batch di kategori status tersebut.
+  3. Menjumlahkan `total_value` seluruh batch dengan `expiry_status === 'critical'` sebagai `estimatedLossRupiah`.
+* **Output / Return Value**: Props `ingredients`, `summaryStats`, dan `filters` ke halaman `Inventory/Index`.
+* **Kaitan dengan Bagian Lain**: Membuat angka di badge tab `/inventory` selalu cocok 1:1 dengan baris bahan yang tampil saat tab diklik.
+
+### Fungsi: `IngredientBatchController::update(UpdateBatchRequest $request, IngredientBatch $batch)` (`app/Http/Controllers/IngredientBatchController.php`)
+* **Tujuan**: Menyinkronkan status batch secara otomatis menjadi `'exhausted'` apabila Supervisor mengubah `current_stock` menjadi `0` saat koreksi (`BUG-13`).
+* **Input / Parameter**: `UpdateBatchRequest $request` (tervalidasi), `IngredientBatch $batch`.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Mengunci baris batch (`lockForUpdate()`) di dalam `DB::transaction`.
+  2. Jika `current_stock` ikut dikirim dan status batch bukan `'disposed'`, set `status = 'exhausted'` apabila `current_stock <= 0` (atau kembalikan ke `'active'` jika sebelumnya `'exhausted'` dan diisi stok `> 0`).
+  3. Memperbarui record batch lalu memanggil `$batch->refresh()`.
+* **Output / Return Value**: Redirect ke `inventory.index` dengan pesan sukses berisi kode batch terbaru.
+* **Kaitan dengan Bagian Lain**: Menjaga konsistensi `scopeActive()` agar batch bersisa stok `0` tidak dianggap aktif di daftar FEFO.
+
+### Fungsi: `IngredientBatchController::destroy(IngredientBatch $batch)` (`app/Http/Controllers/IngredientBatchController.php`)
+* **Tujuan**: Mengarsipkan batch (`disposed`) tanpa *hard delete*, menolak pengarsipan apabila batch masih memiliki laporan waste `pending`, serta memastikan `current_stock` dinolkan menjadi `0` di dalam transaksi (`BUG-08`, `BUG-15`).
+* **Input / Parameter**: `IngredientBatch $batch`.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Di dalam `DB::transaction`, mengunci batch dengan `lockForUpdate()`.
+  2. Menolak jika `stockUsages()->exists()` atau `wasteLogs()->where('status', 'pending')->exists()`.
+  3. Jika batch belum `disposed`, memperbarui `status = 'disposed'` sekaligus `current_stock = 0`.
+* **Output / Return Value**: Redirect disertai flash `error`, `warning`, atau `success`.
+* **Kaitan dengan Bagian Lain**: Mencegah munculnya saldo stok "hantu" pada batch yang sudah diarsipkan dan mencegah tiket waste yatim di `/waste-logs`.
+* **Analogi Kafe**: Sebelum kotak susu dipindahkan ke tempat sampah arsip gudang, kepala gudang harus memastikan tidak ada catatan laporan rusak yang masih menunggu tanda tangan — dan saat resmi dibuang ke tempat arsip, isinya wajib dicatat `0`.

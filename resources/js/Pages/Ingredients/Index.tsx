@@ -1,13 +1,22 @@
+import DangerButton from '@/Components/DangerButton';
 import InputError from '@/Components/InputError';
+import Modal from '@/Components/Modal';
+import SecondaryButton from '@/Components/SecondaryButton';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Category, Ingredient } from '@/types/inventory';
 import { Head, router, useForm } from '@inertiajs/react';
 import { Boxes, Plus, Trash2 } from 'lucide-react';
-import { FormEventHandler } from 'react';
+import { FormEventHandler, useRef, useState } from 'react';
 
 interface CategoryWithCount extends Category {
     ingredients_count?: number;
 }
+
+type DeleteTarget = {
+    type: 'category' | 'ingredient';
+    id: number;
+    name: string;
+} | null;
 
 interface IngredientsIndexProps {
     ingredients: Ingredient[];
@@ -26,6 +35,36 @@ export default function IngredientsIndex({
         minimum_stock: '1000',
         warning_days: '7',
     });
+
+    const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
+    const [isDeleting, setIsDeleting] = useState(false);
+    const deletingRef = useRef(false);
+
+    const requestDelete = (target: NonNullable<DeleteTarget>) => {
+        if (deletingRef.current || isDeleting) return;
+        setDeleteTarget(target);
+    };
+
+    const closeDeleteModal = () => {
+        if (isDeleting) return;
+        setDeleteTarget(null);
+    };
+
+    const confirmDelete = () => {
+        if (!deleteTarget || deletingRef.current || isDeleting) return;
+        deletingRef.current = true;
+        setIsDeleting(true);
+        const routeName =
+            deleteTarget.type === 'category' ? 'categories.destroy' : 'ingredients.destroy';
+        router.delete(route(routeName, deleteTarget.id), {
+            preserveScroll: true,
+            onFinish: () => {
+                deletingRef.current = false;
+                setIsDeleting(false);
+                setDeleteTarget(null);
+            },
+        });
+    };
 
     const submitCategory: FormEventHandler = (e) => {
         e.preventDefault();
@@ -108,8 +147,11 @@ export default function IngredientsIndex({
                                         </div>
                                         <button
                                             type="button"
-                                            onClick={() => router.delete(route('categories.destroy', cat.id))}
-                                            className="text-rose-600 hover:text-rose-800"
+                                            disabled={isDeleting}
+                                            onClick={() =>
+                                                requestDelete({ type: 'category', id: cat.id, name: cat.name })
+                                            }
+                                            className="text-rose-600 hover:text-rose-800 disabled:opacity-50"
                                             title="Hapus kategori"
                                         >
                                             <Trash2 className="w-4 h-4" />
@@ -169,6 +211,7 @@ export default function IngredientsIndex({
                                         <option value="gram">gram</option>
                                         <option value="pcs">pcs</option>
                                     </select>
+                                    <InputError message={ingredientForm.errors.unit} className="mt-1" />
                                 </div>
 
                                 <div className="grid grid-cols-2 gap-2">
@@ -176,21 +219,28 @@ export default function IngredientsIndex({
                                         <label className="block text-xs font-semibold text-content-medium mb-1">Stok Min *</label>
                                         <input
                                             type="number"
+                                            step="0.01"
+                                            min="0"
+                                            max="99999999.99"
                                             value={ingredientForm.data.minimum_stock}
                                             onChange={(e) => ingredientForm.setData('minimum_stock', e.target.value)}
                                             className="w-full rounded-xl border border-surface-border bg-surface-base px-3 py-2 text-sm"
                                             required
                                         />
+                                        <InputError message={ingredientForm.errors.minimum_stock} className="mt-1" />
                                     </div>
                                     <div>
                                         <label className="block text-xs font-semibold text-content-medium mb-1">Warning (Hari) *</label>
                                         <input
                                             type="number"
+                                            min="1"
+                                            max="365"
                                             value={ingredientForm.data.warning_days}
                                             onChange={(e) => ingredientForm.setData('warning_days', e.target.value)}
                                             className="w-full rounded-xl border border-surface-border bg-surface-base px-3 py-2 text-sm"
                                             required
                                         />
+                                        <InputError message={ingredientForm.errors.warning_days} className="mt-1" />
                                     </div>
                                 </div>
                             </div>
@@ -229,8 +279,15 @@ export default function IngredientsIndex({
                                             <td className="px-4 py-3 text-right">
                                                 <button
                                                     type="button"
-                                                    onClick={() => router.delete(route('ingredients.destroy', ing.id))}
-                                                    className="text-rose-600 hover:text-rose-800"
+                                                    disabled={isDeleting}
+                                                    onClick={() =>
+                                                        requestDelete({
+                                                            type: 'ingredient',
+                                                            id: ing.id,
+                                                            name: ing.name,
+                                                        })
+                                                    }
+                                                    className="text-rose-600 hover:text-rose-800 disabled:opacity-50"
                                                     title="Hapus bahan"
                                                 >
                                                     <Trash2 className="w-4 h-4 inline" />
@@ -244,6 +301,26 @@ export default function IngredientsIndex({
                     </div>
                 </div>
             </div>
+
+            <Modal show={deleteTarget !== null} onClose={closeDeleteModal} maxWidth="sm">
+                <div className="p-6 space-y-4">
+                    <h3 className="text-base font-bold text-content-high">
+                        Konfirmasi Hapus {deleteTarget?.type === 'category' ? 'Kategori' : 'Bahan Baku'}
+                    </h3>
+                    <p className="text-sm text-content-medium">
+                        Apakah Anda yakin ingin menghapus{' '}
+                        <strong className="text-content-high">{deleteTarget?.name}</strong>? Tindakan ini tidak dapat dibatalkan.
+                    </p>
+                    <div className="flex justify-end gap-2 pt-2">
+                        <SecondaryButton onClick={closeDeleteModal} disabled={isDeleting}>
+                            Batal
+                        </SecondaryButton>
+                        <DangerButton onClick={confirmDelete} disabled={isDeleting}>
+                            {isDeleting ? 'Menghapus...' : 'Ya, Hapus'}
+                        </DangerButton>
+                    </div>
+                </div>
+            </Modal>
         </AuthenticatedLayout>
     );
 }

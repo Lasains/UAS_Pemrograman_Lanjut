@@ -71,3 +71,23 @@
      - Menampilkan banner hijau sukses: *"Pemakaian 250 ml berhasil dicatat!"*.
 * **Output / Return Value**: Mengirim data transaksi pemakaian ke backend Laravel via Inertia.
 * **Kaitan dengan Bagian Lain**: Ditangani oleh `StockUsageFefoController.php` di backend.
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-01`, `BUG-02`, `BUG-04`): Sinkronisasi Batch Setelah Habis & Pengamanan Modal Deviasi FEFO
+
+### Komponen: `UsageIndex` & Hook `useEffect` Sinkronisasi Batch (`resources/js/Pages/Usage/Index.tsx`)
+* **Tujuan**: Memastikan ID batch pada state form selalu sinkron setelah batch teratas habis (`exhausted`) (`BUG-02`), menjaga modal peringatan deviasi tidak menutup lebih awal atau mengirim ganda (`BUG-04`), dan mengarahkan barista ke menu waste jika ada batch basi (`BUG-01`).
+* **Input / Parameter**:
+  * `ingredients: Ingredient[]`: Daftar bahan dan batch aktif belum kadaluwarsa (`notExpired`) dari server.
+  * `recentUsages: StockUsage[]`: Riwayat pemakaian terbaru.
+  * `expiredBatchesCount?: number`: Jumlah batch aktif yang sudah melewati tanggal kedaluwarsa.
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. `useEffect` memantau `ingredients` dan `selectedIngredientId`; setiap kali daftar `batches` terbaru diterima dari Inertia dan `data.ingredient_batch_id` tidak lagi berada di dalam `batches`, state `data.ingredient_batch_id` otomatis berpindah ke `topFefoBatch.id` (atau `''` jika stok habis).
+  2. Di dalam `confirmDeviationAndSubmit()`, tombol `"Konfirmasi & Simpan"` dan `"Tutup"` dikunci selama `processing === true`, dan modal hanya ditutup di dalam callback `onSuccess` milik `post(...)`.
+  3. Di dalam modal turut dipasang `<InputError>` sehingga pesan error validasi server tetap terbaca jika request gagal.
+  4. Bila `expiredBatchesCount > 0`, muncul banner peringatan berisi tautan langsung ke `"Lapor Bahan Rusak"`.
+* **Output / Return Value**: JSX halaman pencatatan FEFO yang responsif dan tahan klik ganda.
+* **Kaitan dengan Bagian Lain**: Terhubung ke `StockUsageController::index()` dan `StockUsageController::store()`.
+* **Analogi Kafe**: Begitu kotak susu pertama di rak depan habis total, aplikasi otomatis memindahkan kartu pilihan ke kotak susu berikutnya di chiller tanpa barista perlu klik ulang secara manual; dan tombol simpan pada jendela alasan hanya bisa ditekan sekali hingga nota tercatat.

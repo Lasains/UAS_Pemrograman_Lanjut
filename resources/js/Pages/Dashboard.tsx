@@ -1,4 +1,5 @@
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
+import { formatAxisRupiah, formatRupiahKpi, truncateChartLabel } from '@/lib/utils';
 import BaristaDashboard from '@/Pages/Barista/Dashboard';
 import { DashboardMetrics, Role } from '@/types/inventory';
 import { Head, Link, usePage } from '@inertiajs/react';
@@ -59,70 +60,96 @@ export default function Dashboard({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <div className="rounded-2xl bg-surface-container border border-surface-border p-5">
-                        <div className="flex items-center justify-between text-xs text-content-medium">
+                    <div className="rounded-2xl bg-surface-container border border-surface-border p-5 min-w-0 overflow-hidden">
+                        <div className="flex items-center justify-between gap-2 text-xs text-content-medium">
                             <span>Total Valuasi Stok Aktif</span>
-                            <Wallet className="w-4 h-4 text-brand-primary" />
+                            <Wallet className="w-4 h-4 shrink-0 text-brand-primary" />
                         </div>
-                        <p className="text-2xl font-bold text-content-high mt-2">
-                            Rp {Math.round(dataMetrics.total_asset_value).toLocaleString('id-ID')}
+                        <p
+                            title={`Rp ${Math.round(dataMetrics.total_asset_value).toLocaleString('id-ID')}`}
+                            className="text-xl xl:text-2xl font-bold text-content-high mt-2 break-words [overflow-wrap:anywhere]"
+                        >
+                            {formatRupiahKpi(dataMetrics.total_asset_value)}
                         </p>
                     </div>
 
-                    <div className="rounded-2xl bg-rose-50 border border-rose-200 p-5">
-                        <div className="flex items-center justify-between text-xs text-rose-700">
+                    <div className="rounded-2xl bg-rose-50 border border-rose-200 p-5 min-w-0 overflow-hidden">
+                        <div className="flex items-center justify-between gap-2 text-xs text-rose-700">
                             <span>Aset Berisiko Kritis (&lt;3 Hari)</span>
-                            <ShieldAlert className="w-4 h-4 text-rose-600" />
+                            <ShieldAlert className="w-4 h-4 shrink-0 text-rose-600" />
                         </div>
-                        <p className="text-2xl font-bold text-rose-800 mt-2">
-                            Rp {Math.round(dataMetrics.critical_asset_value).toLocaleString('id-ID')}
+                        <p
+                            title={`Rp ${Math.round(dataMetrics.critical_asset_value).toLocaleString('id-ID')}`}
+                            className="text-xl xl:text-2xl font-bold text-rose-800 mt-2 break-words [overflow-wrap:anywhere]"
+                        >
+                            {formatRupiahKpi(dataMetrics.critical_asset_value)}
                         </p>
                     </div>
 
-                    <div className="rounded-2xl bg-amber-50 border border-amber-200 p-5">
-                        <div className="flex items-center justify-between text-xs text-amber-800">
+                    <div className="rounded-2xl bg-amber-50 border border-amber-200 p-5 min-w-0 overflow-hidden">
+                        <div className="flex items-center justify-between gap-2 text-xs text-amber-800">
                             <span>Kerugian Waste Bulan Ini</span>
-                            <TrendingDown className="w-4 h-4 text-amber-700" />
+                            <TrendingDown className="w-4 h-4 shrink-0 text-amber-700" />
                         </div>
-                        <p className="text-2xl font-bold text-amber-900 mt-2">
-                            Rp {Math.round(dataMetrics.monthly_waste_loss).toLocaleString('id-ID')}
+                        <p
+                            title={`Rp ${Math.round(dataMetrics.monthly_waste_loss).toLocaleString('id-ID')}`}
+                            className="text-xl xl:text-2xl font-bold text-amber-900 mt-2 break-words [overflow-wrap:anywhere]"
+                        >
+                            {formatRupiahKpi(dataMetrics.monthly_waste_loss)}
                         </p>
                     </div>
 
-                    <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-5">
-                        <div className="flex items-center justify-between text-xs text-emerald-800">
+                    <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-5 min-w-0 overflow-hidden">
+                        <div className="flex items-center justify-between gap-2 text-xs text-emerald-800">
                             <span>Kepatuhan FEFO ({dataMetrics.active_batches_count} Batch)</span>
-                            <Boxes className="w-4 h-4 text-emerald-700" />
+                            <Boxes className="w-4 h-4 shrink-0 text-emerald-700" />
                         </div>
-                        <p className="text-2xl font-bold text-emerald-900 mt-2">{fefoComplianceRate}%</p>
+                        <p className="text-xl xl:text-2xl font-bold text-emerald-900 mt-2">{fefoComplianceRate}%</p>
                     </div>
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <div className="rounded-2xl bg-surface-container border border-surface-border p-6 space-y-4">
+                    <div className="rounded-2xl bg-surface-container border border-surface-border p-6 space-y-4 min-w-0">
                         <h2 className="text-sm font-bold text-content-high">Valuasi Aset per Kategori (Rp)</h2>
-                        <div className="h-64">
+                        <div className="h-64 w-full min-w-0">
                             <ResponsiveContainer width="100%" height="100%">
-                                <BarChart data={assetByCategory}>
+                                <BarChart data={assetByCategory} margin={{ top: 8, right: 16, left: 8, bottom: 8 }}>
                                     <CartesianGrid strokeDasharray="3 3" />
-                                    <XAxis dataKey="category" tick={{ fontSize: 12 }} />
-                                    <YAxis tick={{ fontSize: 12 }} />
-                                    <Tooltip />
+                                    <XAxis
+                                        dataKey="category"
+                                        tick={{ fontSize: 12 }}
+                                        tickFormatter={(val) => truncateChartLabel(String(val ?? ''), 14)}
+                                    />
+                                    <YAxis
+                                        width={72}
+                                        tick={{ fontSize: 12 }}
+                                        tickFormatter={(val) => formatAxisRupiah(Number(val ?? 0))}
+                                    />
+                                    <Tooltip
+                                        formatter={(val) => `Rp ${Math.round(Number(val ?? 0)).toLocaleString('id-ID')}`}
+                                        wrapperStyle={{ maxWidth: '280px', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                                    />
                                     <Bar dataKey="value" fill="#6F4E37" radius={[6, 6, 0, 0]} />
                                 </BarChart>
                             </ResponsiveContainer>
                         </div>
                     </div>
 
-                    <div className="rounded-2xl bg-surface-container border border-surface-border p-6 space-y-4">
+                    <div className="rounded-2xl bg-surface-container border border-surface-border p-6 space-y-4 min-w-0">
                         <h2 className="text-sm font-bold text-content-high">Distribusi Status Kedaluwarsa Batch</h2>
-                        <div className="h-64">
+                        <div className="h-64 w-full min-w-0">
                             <ResponsiveContainer width="100%" height="100%">
-                                <BarChart data={expiryBreakdown}>
+                                <BarChart data={expiryBreakdown} margin={{ top: 8, right: 16, left: 8, bottom: 8 }}>
                                     <CartesianGrid strokeDasharray="3 3" />
-                                    <XAxis dataKey="status" tick={{ fontSize: 12 }} />
-                                    <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
-                                    <Tooltip />
+                                    <XAxis
+                                        dataKey="status"
+                                        tick={{ fontSize: 12 }}
+                                        tickFormatter={(val) => truncateChartLabel(String(val ?? ''), 16)}
+                                    />
+                                    <YAxis allowDecimals={false} width={48} tick={{ fontSize: 12 }} />
+                                    <Tooltip
+                                        wrapperStyle={{ maxWidth: '280px', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                                    />
                                     <Bar dataKey="count" fill="#D97706" radius={[6, 6, 0, 0]} />
                                 </BarChart>
                             </ResponsiveContainer>

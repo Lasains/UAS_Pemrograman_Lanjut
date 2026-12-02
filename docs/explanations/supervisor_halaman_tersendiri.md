@@ -113,3 +113,19 @@ SIDEBAR SUPERVISOR:
 ---
 
 > **Catatan Ponytail**: Modul Supervisor sengaja menggunakan satu halaman terintegrasi untuk Master Bahan + Slide-Over Drawer daripada membuat puluhan halaman CRUD terpisah. Ini menghemat ratusan baris kode dan membuat aplikasi jauh lebih cepat digunakan saat supervisor sedang mobile memeriksa rak gudang.
+
+
+---
+
+## Pembaruan Bugfix QA (`BUG-19`, `BUG-20`, `BUG-21`): Konfirmasi Hapus & Pesan Error Master Data
+
+### Komponen: `IngredientsIndex` — `requestDelete`, `confirmDelete`, `closeDeleteModal` & `<InputError>` (`resources/js/Pages/Ingredients/Index.tsx`)
+* **Tujuan**: Menampilkan seluruh pesan error validasi pada form Master Bahan (`unit`, `minimum_stock`, `warning_days`) (`BUG-20`) serta mencegah modal error `404 NOT FOUND` akibat double-click cepat pada tombol hapus kategori atau bahan (`BUG-21`).
+* **Input / Parameter**: `ingredients` (daftar master bahan beserta `total_current_stock`) dan `categories` (beserta `ingredients_count`).
+* **Alur Logika Bisnis (Langkah demi Langkah)**:
+  1. Menambahkan `<InputError>` di bawah field `Satuan *`, `Stok Min *`, dan `Warning (Hari) *` agar seluruh respon `422` dari backend muncul di layar.
+  2. Ketika tombol ikon tempat sampah diklik, fungsi `requestDelete` tidak langsung menembak API melainkan membuka modal konfirmasi (`<Modal>` dengan `<SecondaryButton>` dan `<DangerButton>`).
+  3. Saat `"Ya, Hapus"` diklik di dalam modal, `confirmDelete` menggunakan guard `deletingRef.current` + `disabled={isDeleting}` sehingga request `router.delete` hanya pernah dikirim tepat satu kali sebelum modal tertutup di `onFinish`.
+* **Output / Return Value**: Antarmuka CRUD Master Data yang menampilkan validasi lengkap dan aman dari klik ganda.
+* **Kaitan dengan Bagian Lain**: Bekerja bersama validasi `CategoryController` (`BUG-17`, `BUG-18`, `BUG-22`) dan `IngredientController` (`BUG-19`, `BUG-20`).
+* **Analogi Kafe**: Sebelum menghapus jenis kategori menu dari daftar induk kafe, sistem memunculkan kotak dialog tanya ulang *"Yakin mau hapus?"* sekaligus mengunci tombol agar jari yang terpeleset dua kali tidak mengirim perintah hapus dua kali ke kantor pusat.
