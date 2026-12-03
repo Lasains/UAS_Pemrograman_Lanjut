@@ -93,6 +93,20 @@ flowchart TD
   3. Mengelompokkan `$activeBatches` per `ingredient_id` menjadi `$healthItems`, menjumlahkan `total_stock`, lalu mengambil batch paling atas (`$batches->first()`) sebagai `priorityBatch` dan mengurutkannya berdasarkan `days_until` terdekat.
   4. Mengambil 10 pemakaian terbaru hari ini (`$todayUsages`) dan menghitung metrik ringkas (`$stats`).
 * **Output / Return Value**: `Inertia::render('Barista/Dashboard', [...])` dengan props `healthItems`, `expiredBatches`, `todayUsages`, dan `stats`.
+* **Cuplikan Kode (`app/Http/Controllers/DashboardController.php`)**:
+  ```php
+  $activeBatches = IngredientBatch::active()
+      ->notExpired()
+      ->fefoOrder()
+      ->with('ingredient.category')
+      ->get();
+
+  $expiredBatches = IngredientBatch::active()
+      ->whereDate('expiry_date', '<', Carbon::today())
+      ->fefoOrder()
+      ->with('ingredient')
+      ->get();
+  ```
 * **Kaitan dengan Bagian Lain**: Data dirender oleh `Barista/Dashboard.tsx` dan di-refresh berkala via `router.reload`.
 
 ---
@@ -106,6 +120,21 @@ flowchart TD
   2. `scopeNotExpired()` melengkapi dengan `whereDate('expiry_date', '>=', Carbon::today())`.
   3. `scopeFefoOrder()` mengurutkan `orderBy('expiry_date', 'asc')` sehingga tanggal kedaluwarsa terdekat selalu di urutan paling atas.
 * **Output / Return Value**: `Builder` Eloquent yang bisa dirangkai (*chaining*).
+* **Cuplikan Kode (`app/Models/IngredientBatch.php`)**:
+  ```php
+  public function scopeActive(Builder $query): Builder
+  {
+      return $query->where('status', 'active')->where('current_stock', '>', 0);
+  }
+  public function scopeNotExpired(Builder $query): Builder
+  {
+      return $query->whereDate('expiry_date', '>=', Carbon::today());
+  }
+  public function scopeFefoOrder(Builder $query): Builder
+  {
+      return $query->orderBy('expiry_date', 'asc');
+  }
+  ```
 * **Kaitan dengan Bagian Lain**: Dipakai bersama oleh `DashboardController::barista()`, `StockUsageController::index()`, `StockUsageController::store()`, dan `WasteLogController::create()`.
 
 ---
@@ -120,6 +149,21 @@ flowchart TD
   3. Membungkus `IngredientBatch::create([...])` dalam `DB::transaction(...)` dengan `current_stock` disamakan dengan `initial_stock` dan `status = 'active'`.
   4. Menangkap `UniqueConstraintViolationException` jika terjadi tabrakan kode batch konkuren dan mengembalikan pesan error ramah.
 * **Output / Return Value**: Redirect ke `dashboard.barista` (untuk Barista) atau `inventory.index` (untuk Supervisor) dengan flash `success`.
+* **Cuplikan Kode (`app/Http/Controllers/IngredientBatchController.php`)**:
+  ```php
+  DB::transaction(function () use ($request, $batchCode) {
+      IngredientBatch::create([
+          'ingredient_id' => $request->integer('ingredient_id'),
+          'batch_code'    => $batchCode,
+          'initial_stock' => $request->input('initial_stock'),
+          'current_stock' => $request->input('initial_stock'),
+          'received_date' => $request->input('received_date'),
+          'expiry_date'   => $request->input('expiry_date'),
+          'cost_per_unit' => $request->input('cost_per_unit'),
+          'status'        => 'active',
+      ]);
+  });
+  ```
 * **Kaitan dengan Bagian Lain**: Menghubungkan form `Batches/Create.tsx` ke tabel `ingredient_batches`.
 
 ---
@@ -133,6 +177,22 @@ flowchart TD
   2. Untuk setiap batch per bahan, menambahkan atribut `is_fefo_recommended = ($index === 0)` serta accessor `expiry_status`, `urgency_status`, dan `days_until_expiry`.
   3. Menghitung `$expiredBatchesCount` (jumlah batch `active` yang sudah lewat hari ini) untuk menampilkan banner peringatan di UI agar segera dilaporkan ke menu Waste.
 * **Output / Return Value**: `Inertia::render('Usage/Index', ['ingredients', 'recentUsages', 'expiredBatchesCount'])`.
+* **Cuplikan Kode (`app/Http/Controllers/StockUsageController.php`)**:
+  ```php
+  $ingredients = Ingredient::with('category')
+      ->with(['batches' => fn ($query) => $query->active()->notExpired()->fefoOrder()])
+      ->orderBy('name')
+      ->get()
+      ->map(function (Ingredient $ingredient) {
+          $batches = $ingredient->batches->values()->map(function (IngredientBatch $batch, int $index) {
+              $batch->append(['expiry_status', 'urgency_status', 'days_until_expiry']);
+              $batch->setAttribute('is_fefo_recommended', $index === 0);
+              return $batch;
+          });
+          $ingredient->setRelation('batches', $batches);
+          return $ingredient;
+      });
+  ```
 * **Kaitan dengan Bagian Lain**: Mengirimkan data awal ke `Usage/Index.tsx`.
 
 ---
@@ -149,6 +209,22 @@ flowchart TD
   5. Jika tidak patuh FEFO dan `deviation_reason` kosong, melempar `ValidationException`.
   6. Mengurangi `current_stock` (jika `<= 0`, mengubah `status = 'exhausted'`), menyimpan batch, lalu membuat record `StockUsage`.
 * **Output / Return Value**: Redirect ke `stock-usages.index` dengan flash `success` sesuai kepatuhan FEFO.
+* **Cuplikan Kode (`app/Http/Controllers/StockUsageController.php`)**:
+  ```php
+  $usage = DB::transaction(function () use ($request, $validated) {
+      $batch = IngredientBatch::lockForUpdate()->findOrFail($validated['ingredient_batch_id']);
+      $topFefoBatch = IngredientBatch::where('ingredient_id', $batch->ingredient_id)
+          ->active()->notExpired()->fefoOrder()->first();
+      $isFefoCompliant = $topFefoBatch && $topFefoBatch->id === $batch->id;
+
+      $newStock = max(0, (float) $batch->current_stock - (float) $validated['quantity_used']);
+      $batch->current_stock = $newStock;
+      if ($newStock <= 0) $batch->status = 'exhausted';
+      $batch->save();
+
+      return StockUsage::create([/* ... */ 'is_fefo_compliant' => $isFefoCompliant]);
+  });
+  ```
 * **Kaitan dengan Bagian Lain**: Berinteraksi dengan `Usage/Index.tsx` dan memodifikasi tabel `ingredient_batches` + `stock_usages`.
 
 ---
@@ -164,6 +240,18 @@ flowchart TD
   4. Mengecek apakah sudah ada `WasteLog` berstatus `'pending'` pada batch tersebut; jika ada, menolak (`422`) agar tidak terjadi laporan ganda bertumpuk.
   5. Membuat `WasteLog` baru (`status = 'pending'`, `reported_by = $request->user()->id`) dan menghitung estimasi `financial_loss = waste_quantity * cost_per_unit` di server.
 * **Output / Return Value**: Redirect ke `waste-logs.create` dengan pesan sukses menunggu persetujuan Supervisor.
+* **Cuplikan Kode (`app/Http/Controllers/WasteLogController.php`)**:
+  ```php
+  DB::transaction(function () use ($request, $validated) {
+      $batch = IngredientBatch::lockForUpdate()->findOrFail($validated['ingredient_batch_id']);
+      if (WasteLog::where('ingredient_batch_id', $batch->id)->where('status', 'pending')->exists()) {
+          throw ValidationException::withMessages(['ingredient_batch_id' => '...']);
+      }
+      $wasteLog = new WasteLog([/* ... 'status' => 'pending' */]);
+      $wasteLog->financial_loss = (float) $validated['waste_quantity'] * (float) $batch->cost_per_unit;
+      $wasteLog->save();
+  });
+  ```
 * **Kaitan dengan Bagian Lain**: Menerima data dari `Waste/Create.tsx` dan nantinya diproses oleh Supervisor di `Waste/Index.tsx`.
 
 ---
@@ -177,6 +265,24 @@ flowchart TD
   1. Menggunakan `useEffect` dengan `reloadingRef` untuk menjalankan `router.reload({ only: ['healthItems', 'expiredBatches', 'todayUsages', 'stats'] })` saat jendela browser mendapat `focus`, tab kembali `visible` (`visibilitychange`), atau setiap interval `30000` ms (30 detik).
   2. `reloadingRef` mencegah request reload bertumpuk jika reload sebelumnya belum selesai.
 * **Output / Return Value**: Tampilan dasbor responsif dengan tombol pintas ke `/stock-usages`, `/batches/create`, dan `/waste-logs/create`.
+* **Cuplikan Kode Tampilan (`Barista/Dashboard.tsx`)**:
+  ```tsx
+  useEffect(() => {
+      const reloadDashboard = () => {
+          if (document.visibilityState === 'hidden' || reloadingRef.current) return;
+          reloadingRef.current = true;
+          router.reload({
+              only: ['healthItems', 'expiredBatches', 'todayUsages', 'stats'],
+              onFinish: () => { reloadingRef.current = false; },
+          });
+      };
+
+      window.addEventListener('focus', reloadDashboard);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      const intervalId = window.setInterval(reloadDashboard, 30000);
+      return () => { /* cleanup listener & interval */ };
+  }, []);
+  ```
 * **Kaitan dengan Bagian Lain**: Terhubung langsung ke `DashboardController::barista()`.
 
 ---
@@ -190,6 +296,25 @@ flowchart TD
   3. Saat Barista memilih batch non-FEFO (`handleBatchSelect`), memunculkan modal konfirmasi deviasi (`setShowDeviationModal(true)`).
   4. Pada `confirmDeviationAndSubmit()`, tombol dikunci dengan `processing`, dan modal baru ditutup di dalam callback `onSuccess` agar jika validasi backend gagal, pesan error tetap terlihat di modal.
 * **Output / Return Value**: Halaman form FEFO + daftar riwayat pemakaian terbaru + banner peringatan jika `expiredBatchesCount > 0`.
+* **Cuplikan Kode Tampilan (`Usage/Index.tsx`)**:
+  ```tsx
+  const { data, setData, post, processing, errors, reset } = useForm({
+      ingredient_batch_id: topFefoBatch ? String(topFefoBatch.id) : '',
+      quantity_used: '',
+      deviation_reason: '',
+      notes: '',
+  });
+
+  const handleBatchSelect = (batch: IngredientBatch) => {
+      const deviating = Boolean(topFefoBatch && batch.id !== topFefoBatch.id);
+      setData({
+          ...data,
+          ingredient_batch_id: String(batch.id),
+          deviation_reason: deviating ? data.deviation_reason : '',
+      });
+      if (deviating) setShowDeviationModal(true);
+  };
+  ```
 * **Kaitan dengan Bagian Lain**: Mengirim `POST` ke `StockUsageController::store()`.
 
 ---
@@ -201,6 +326,18 @@ flowchart TD
   1. Menginisialisasi `useForm` dengan batch pertama dan menghitung `estimatedLoss = Number(data.waste_quantity || 0) * Number(selectedBatch?.cost_per_unit || 0)`.
   2. Saat disubmit, memanggil `post(route('waste-logs.store'))` dan mereset `waste_quantity` serta `reason` saat `onSuccess`.
 * **Output / Return Value**: Form pelaporan waste + tabel riwayat laporan milik Barista sendiri.
+* **Cuplikan Kode Tampilan (`Waste/Create.tsx`)**:
+  ```tsx
+  const estimatedLoss =
+      Number(data.waste_quantity || 0) * Number(selectedBatch?.cost_per_unit || 0);
+
+  const submit: FormEventHandler = (e) => {
+      e.preventDefault();
+      post(route('waste-logs.store'), {
+          onSuccess: () => reset('waste_quantity', 'reason'),
+      });
+  };
+  ```
 * **Kaitan dengan Bagian Lain**: Mengirim `POST` ke `WasteLogController::store()`.
 
 ---

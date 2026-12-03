@@ -68,6 +68,15 @@ flowchart TD
   4. Menghitung `$fefoComplianceRate` dalam persen: `(compliantUsages / totalUsages) * 100` (default `100.0` jika belum ada transaksi pemakaian).
   5. Mengelompokkan valuasi aset per kategori (`$assetByCategory`) dan distribusi status kedaluwarsa (`$expiryBreakdown`) untuk grafik.
 * **Output / Return Value**: `Inertia::render('Dashboard', ['metrics', 'fefoComplianceRate', 'assetByCategory', 'expiryBreakdown'])`.
+* **Cuplikan Kode (`app/Http/Controllers/DashboardController.php`)**:
+  ```php
+  $totalAssetValue = (float) $activeBatches->sum('total_value');
+  $criticalAssetValue = (float) $activeBatches->where('expiry_status', 'critical')->sum('total_value');
+  $monthlyWasteLoss = (float) WasteLog::where('status', 'approved')
+      ->whereMonth('updated_at', Carbon::now()->month)
+      ->whereYear('updated_at', Carbon::now()->year)
+      ->sum('financial_loss');
+  ```
 * **Kaitan dengan Bagian Lain**: Data langsung dirender oleh kartu KPI dan 2 grafik batang `Recharts` di `Dashboard.tsx`.
 
 ---
@@ -81,6 +90,14 @@ flowchart TD
   2. Menjumlahkan `$totalWasteLoss`, menghitung `$pendingCount`, serta menghitung `$compliantCount` dan `$deviationCount` dari `StockUsage`.
   3. Mengelompokkan `$approvedWastes` berdasarkan nama bahan (`$wasteByIngredient`) dan mengurutkannya dari kerugian terbesar (`sortByDesc('total_loss')`).
 * **Output / Return Value**: `Inertia::render('Analytics/Index', [...])`.
+* **Cuplikan Kode (`app/Http/Controllers/DashboardController.php`)**:
+  ```php
+  $approvedWastes = WasteLog::with(['batch.ingredient.category', 'reporter', 'approver'])
+      ->where('status', 'approved')
+      ->latest('updated_at')
+      ->get();
+  $totalWasteLoss = (float) $approvedWastes->sum('financial_loss');
+  ```
 * **Kaitan dengan Bagian Lain**: Dirender oleh `Analytics/Index.tsx`.
 
 ---
@@ -94,6 +111,25 @@ flowchart TD
   2. Untuk setiap kolom teks yang berasal dari input/nama (`batch_code`, nama bahan, `reason`, nama pelapor, nama approver), memanggil `$this->sanitizeCsvCell(...)`.
   3. Di dalam `sanitizeCsvCell()`: jika string kosong/null kembalikan `'-'`; jika diawali karakter pemicu formula spreadsheet (`=`, `+`, `-`, `@`, `\t`, `\r` — termasuk jika didahului spasi/karakter kontrol `[\x00-\x20]*`), fungsi menempelkan tanda kutip tunggal `'` di depannya agar Excel/Calc memperlakukannya sebagai teks biasa.
 * **Output / Return Value**: `StreamedResponse` file `laporan-waste-YYYYMMDD-His.csv`.
+* **Cuplikan Kode (`app/Http/Controllers/DashboardController.php`)**:
+  ```php
+  return response()->streamDownload(function () use ($logs) {
+      $handle = fopen('php://output', 'w');
+      fputcsv($handle, ['ID', 'Tanggal', 'Kode Batch', 'Bahan', 'Jumlah Rusak', 'Kerugian (Rp)', 'Alasan', 'Pelapor', 'Disetujui Oleh']);
+      foreach ($logs as $log) {
+          fputcsv($handle, [
+              $log->id, $log->updated_at?->toDateTimeString(),
+              $this->sanitizeCsvCell($log->batch?->batch_code),
+              $this->sanitizeCsvCell($log->batch?->ingredient?->name),
+              $log->waste_quantity, $log->financial_loss,
+              $this->sanitizeCsvCell($log->reason),
+              $this->sanitizeCsvCell($log->reporter?->name),
+              $this->sanitizeCsvCell($log->approver?->name),
+          ]);
+      }
+      fclose($handle);
+  }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8']);
+  ```
 * **Kaitan dengan Bagian Lain**: Dipicu dari tombol `"Export Laporan CSV"` di `Analytics/Index.tsx`.
 
 ---
@@ -107,12 +143,33 @@ flowchart TD
   1. Memeriksa `user.role !== 'owner'`; jika bukan Owner, mengembalikan `<BaristaDashboard />` (sebagai pengaman UI).
   2. Merender angka KPI memakai `formatRupiahKpi(...)` dengan `title` tooltip berisi angka penuh dan CSS `break-words [overflow-wrap:anywhere]` + `min-w-0 overflow-hidden` agar angka triliunan tidak merusak grid.
   3. Mengonfigurasi `<XAxis>` memakai `truncateChartLabel(val, 14)` dan `<YAxis width={72}>` memakai `formatAxisRupiah(val)`.
+* **Cuplikan Kode Tampilan (`Dashboard.tsx`)**:
+  ```tsx
+  <div className="rounded-2xl bg-surface-container border border-surface-border p-5 min-w-0 overflow-hidden">
+      <p
+          title={`Rp ${Math.round(dataMetrics.total_asset_value).toLocaleString('id-ID')}`}
+          className="text-xl xl:text-2xl font-bold text-content-high mt-2 break-words [overflow-wrap:anywhere]"
+      >
+          {formatRupiahKpi(dataMetrics.total_asset_value)}
+      </p>
+  </div>
+  ```
 
 #### Komponen: `AnalyticsIndex` (`resources/js/Pages/Analytics/Index.tsx`)
 * **Tujuan**: Menampilkan ringkasan kerugian waste, grafik kerugian per bahan, tabel 20 riwayat waste disetujui, serta tautan unduh CSV (`route('analytics.export')`).
 * **Alur Logika Bisnis**:
   1. Menangani *empty state* dengan rapi saat `wasteByIngredient.length === 0` atau `recentWastes.length === 0`.
   2. Membungkus kolom teks panjang di tabel dengan `max-w-[220px] [overflow-wrap:anywhere]` agar layout tidak meluber.
+* **Cuplikan Kode Tampilan (`Analytics/Index.tsx`)**:
+  ```tsx
+  <a
+      href={route('analytics.export')}
+      className="inline-flex items-center gap-2 rounded-xl bg-brand-primary px-4 py-2.5 text-xs font-semibold text-white hover:bg-brand-primary/90"
+  >
+      <Download className="w-4 h-4" />
+      Export Laporan CSV
+  </a>
+  ```
 
 #### Helper: `formatRupiahKpi()`, `formatAxisRupiah()`, `truncateChartLabel()`
 * **Lokasi**: `resources/js/lib/utils.ts`
@@ -121,6 +178,13 @@ flowchart TD
   1. `formatRupiahKpi()` menyingkat angka `>= 1 Miliar` (`M`), `>= 1 Triliun` (`T`), dan `>= 1 Kuadriliun` (`Kd`), sementara angka di bawah 1 Miliar dicetak penuh dengan pemisah ribuan `id-ID`.
   2. `formatAxisRupiah()` menyingkat label sumbu Y grafik (`rb`, `Jt`, `M`, `T`, `Kd`) agar tidak terpotong batas kiri `YAxis`.
   3. `truncateChartLabel(label, maxLength)` memotong teks lebih panjang dari `maxLength` dan menambahkan elipsis `…`.
+* **Cuplikan Kode Helper (`lib/utils.ts`)**:
+  ```ts
+  export function truncateChartLabel(label: string, maxLength = 14): string {
+      if (!label) return '-';
+      return label.length > maxLength ? `${label.slice(0, maxLength - 1)}…` : label;
+  }
+  ```
 
 ---
 

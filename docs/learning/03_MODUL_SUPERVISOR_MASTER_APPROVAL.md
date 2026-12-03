@@ -85,6 +85,17 @@ sequenceDiagram
   4. `store()` dan `update()` membungkus simpan ke database dalam `try ... catch (UniqueConstraintViolationException)` sebagai pengaman ganda.
   5. `destroy()` mengecek `$category->ingredients()->exists()`; jika masih punya bahan, menolak hapus dengan flash `error`.
 * **Output / Return Value**: Redirect ke `ingredients.index` dengan flash `success` atau `error`.
+* **Cuplikan Kode (`app/Http/Controllers/CategoryController.php`)**:
+  ```php
+  $slug = Str::slug(trim((string) $value));
+  if ($slug === '') {
+      $fail('Nama kategori harus mengandung minimal satu huruf atau angka yang valid.');
+      return;
+  }
+  $slugExists = Category::where('slug', $slug)
+      ->when($ignoreId, fn ($q) => $q->where('id', '!=', $ignoreId))
+      ->exists();
+  ```
 * **Kaitan dengan Bagian Lain**: Digunakan oleh form kategori di `Ingredients/Index.tsx`.
 
 ---
@@ -98,6 +109,14 @@ sequenceDiagram
   2. Saat `update()`, jika `$ingredient->batches()->exists()` dan `unit` diubah dari nilai lama, melempar `ValidationException` (`422`) karena nilai stok & `cost_per_unit` batch lama terikat pada satuan awal.
   3. `destroy()` menolak penghapusan jika `$ingredient->batches()->exists()`.
 * **Output / Return Value**: Redirect ke `ingredients.index` dengan pesan status.
+* **Cuplikan Kode (`app/Http/Controllers/IngredientController.php`)**:
+  ```php
+  if ($ingredient && $ingredient->batches()->exists() && trim((string) $validated['unit']) !== $ingredient->unit) {
+      throw ValidationException::withMessages([
+          'unit' => "Satuan bahan tidak dapat diubah karena {$ingredient->name} sudah memiliki riwayat batch.",
+      ]);
+  }
+  ```
 * **Kaitan dengan Bagian Lain**: Terhubung dengan `Ingredients/Index.tsx` dan menjadi induk bagi `ingredient_batches`.
 
 ---
@@ -111,6 +130,17 @@ sequenceDiagram
   2. `update()`: Mengunci baris batch via `lockForUpdate()` dalam `DB::transaction`. Jika `current_stock <= 0` (dan status bukan `disposed`), otomatis mengubah `status = 'exhausted'`; sebaliknya jika sebelumnya `exhausted` dan stok dinaikkan `> 0`, mengembalikan `status = 'active'`.
   3. `destroy()`: Dalam `DB::transaction` + `lockForUpdate()`, menjalankan 3 penjagaan berurutan: tolak jika punya `stockUsages()->exists()`, tolak jika punya `wasteLogs()->where('status', 'pending')->exists()`, dan tolak jika sudah `disposed`. Jika lolos, mengubah `status = 'disposed'` dan `current_stock = 0`.
 * **Output / Return Value**: `Inertia::render('Inventory/Index', ...)` atau `RedirectResponse` dengan flash message.
+* **Cuplikan Kode (`app/Http/Controllers/IngredientBatchController.php`)**:
+  ```php
+  // Di destroy():
+  if ($lockedBatch->stockUsages()->exists()) {
+      return ['status' => 'has_usages', 'batch_code' => $lockedBatch->batch_code];
+  }
+  if ($lockedBatch->wasteLogs()->where('status', 'pending')->exists()) {
+      return ['status' => 'has_pending_waste', 'batch_code' => $lockedBatch->batch_code];
+  }
+  $lockedBatch->update(['status' => 'disposed', 'current_stock' => 0]);
+  ```
 * **Kaitan dengan Bagian Lain**: Terhubung ke `Inventory/Index.tsx` dan `Batches/Edit.tsx`.
 
 ---
@@ -125,6 +155,14 @@ sequenceDiagram
   3. `after()` mengambil nilai efektif `received_date` dan `expiry_date` dengan fallback ke nilai yang sudah tersimpan di database (`$this->input('...', $batch->...)`).
   4. Memastikan `expiry_date > received_date`, jika batch masih `active` dan `expiry_date` diubah maka wajib `> today`, dan memastikan `current_stock <= initial_stock`.
 * **Output / Return Value**: Array tervalidasi atau error validasi `422` per field.
+* **Cuplikan Kode (`app/Http/Requests/UpdateBatchRequest.php`)**:
+  ```php
+  $effectiveReceived = $this->input('received_date', $batch->received_date?->toDateString());
+  $effectiveExpiry = $this->input('expiry_date', $batch->expiry_date?->toDateString());
+  if ($this->exists('expiry_date') && $batch->status === 'active' && $expiry->lte(Carbon::today())) {
+      $validator->errors()->add('expiry_date', 'Tanggal kedaluwarsa batch aktif harus di masa depan (setelah hari ini).');
+  }
+  ```
 * **Kaitan dengan Bagian Lain**: Dijalankan otomatis sebelum `IngredientBatchController::update()`.
 
 ---
@@ -138,6 +176,20 @@ sequenceDiagram
   2. `approve()`: Membuka `DB::transaction`, mengunci `$lockedLog` lalu `$batch` dengan `lockForUpdate()`. Menolak jika laporan bukan `pending`, batch tidak `active`, atau `current_stock < waste_quantity`. Jika valid: set `approved_by`, hitung `financial_loss`, set `status = 'approved'`, ubah batch menjadi `current_stock = 0` & `status = 'disposed'`, dan **auto-reject** seluruh laporan `pending` lain di batch yang sama.
   3. `reject()`: Membuka `DB::transaction` + `lockForUpdate()` pada `$lockedLog`. Jika masih `pending`, mengubah `status = 'rejected'` dan mencatat `approved_by` tanpa menyentuh stok batch.
 * **Output / Return Value**: `Inertia::render('Waste/Index', ...)` atau redirect dengan flash status.
+* **Cuplikan Kode (`app/Http/Controllers/WasteLogController.php`)**:
+  ```php
+  $lockedLog->approved_by = $request->user()->id;
+  $lockedLog->financial_loss = (float) $lockedLog->waste_quantity * (float) $batch->cost_per_unit;
+  $lockedLog->status = 'approved';
+  $lockedLog->save();
+
+  $batch->update(['current_stock' => 0, 'status' => 'disposed']);
+
+  WasteLog::where('ingredient_batch_id', $batch->id)
+      ->where('id', '!=', $lockedLog->id)
+      ->where('status', 'pending')
+      ->update(['status' => 'rejected', 'approved_by' => $request->user()->id]);
+  ```
 * **Kaitan dengan Bagian Lain**: Berinteraksi dengan `Waste/Index.tsx` dan memengaruhi laporan kerugian Owner di `DashboardController`.
 
 ---
@@ -150,17 +202,63 @@ sequenceDiagram
   1. Menampilkan `<InputError>` untuk seluruh field form termasuk `unit`, `minimum_stock`, dan `warning_days`.
   2. Tombol hapus tidak langsung menembak `router.delete()`, melainkan memanggil `requestDelete()` untuk membuka **Modal Konfirmasi Hapus** (`deleteTarget`).
   3. `confirmDelete()` menggunakan guard ganda (`deletingRef.current || isDeleting`) agar double-click pada tombol `"YA, HAPUS"` hanya mengirim 1 request `DELETE`.
+* **Cuplikan Kode Tampilan (`Ingredients/Index.tsx`)**:
+  ```tsx
+  <Modal show={deleteTarget !== null} onClose={closeDeleteModal} maxWidth="sm">
+      <div className="p-6 space-y-4">
+          <h3 className="text-base font-bold text-content-high">
+              Konfirmasi Hapus {deleteTarget?.type === 'category' ? 'Kategori' : 'Bahan Baku'}
+          </h3>
+          <div className="flex justify-end gap-2 pt-2">
+              <SecondaryButton onClick={closeDeleteModal} disabled={isDeleting}>Batal</SecondaryButton>
+              <DangerButton onClick={confirmDelete} disabled={isDeleting}>
+                  {isDeleting ? 'Menghapus...' : 'Ya, Hapus'}
+              </DangerButton>
+          </div>
+      </div>
+  </Modal>
+  ```
 
 #### Komponen: `InventoryIndex` (`resources/js/Pages/Inventory/Index.tsx`)
 * **Tujuan**: Menampilkan tabel monitoring bahan baku beserta tab filter Lampu Lalu Lintas (`all`, `safe`, `warning`, `critical`).
 * **Alur Logika Bisnis**:
   1. `filteredIngredients` menyaring bahan memakai `ing.batches?.some((b) => getBatchUrgency(b) === activeFilter)`. Artinya, jika sebuah bahan punya batch kritis sekaligus batch warning, bahan tersebut tampil di tab Kritis maupun tab Peringatan.
   2. `counts` menghitung jumlah bahan unik yang memiliki batch di masing-masing status—sinkron 1:1 dengan `summaryStats` dari backend dan jumlah baris `tbody tr` yang tampil.
+* **Cuplikan Kode Tampilan (`Inventory/Index.tsx`)**:
+  ```tsx
+  const filteredIngredients = useMemo(() => {
+      return ingredients.filter((ing) => {
+          const matchesQuery =
+              ing.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+              ing.category?.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+              ing.batches?.some((b) => b.batch_code.toLowerCase().includes(searchQuery.toLowerCase()));
+
+          if (!matchesQuery) return false;
+          if (activeFilter === 'all') return true;
+          return ing.batches?.some((b) => getBatchUrgency(b) === activeFilter) ?? false;
+      });
+  }, [ingredients, searchQuery, activeFilter]);
+  ```
 
 #### Komponen: `WasteIndex` (`resources/js/Pages/Waste/Index.tsx`)
 * **Tujuan**: Menampilkan ringkasan kerugian waste, filter tab status, dan tombol aksi `"Setujui"` / `"Tolak"` khusus Supervisor.
 * **Alur Logika Bisnis**:
   1. Menggunakan state `processingId` dan `submittingRef` pada `handleDecision(id, action)` agar saat satu laporan sedang diproses, tombol aksi langsung `disabled` sehingga tidak terjadi klik ganda.
+* **Cuplikan Kode Tampilan (`Waste/Index.tsx`)**:
+  ```tsx
+  const handleDecision = (id: number, action: 'approve' | 'reject') => {
+      if (submittingRef.current || processingId !== null) return;
+      submittingRef.current = true;
+      setProcessingId(id);
+      router.patch(route(`waste-logs.${action}`, id), {}, {
+          preserveScroll: true,
+          onFinish: () => {
+              submittingRef.current = false;
+              setProcessingId(null);
+          },
+      });
+  };
+  ```
 
 ---
 

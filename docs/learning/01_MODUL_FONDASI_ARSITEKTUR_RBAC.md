@@ -101,6 +101,20 @@ erDiagram
   4. Jika tidak cocok, menghentikan request dengan `abort(403, 'Akses ditolak...')`.
   5. Jika cocok, meneruskan request ke `$next($request)`.
 * **Output / Return Value**: Objek `Response` dari proses berikutnya, redirect ke `login`, atau halaman error `403 Forbidden`.
+* **Cuplikan Kode (`app/Http/Middleware/RoleMiddleware.php`)**:
+  ```php
+  public function handle(Request $request, Closure $next, string ...$roles): Response
+  {
+      $user = $request->user();
+      if (! $user) {
+          return redirect()->route('login');
+      }
+      if (! in_array($user->role, $roles, true)) {
+          abort(403, 'Akses ditolak. Anda tidak memiliki izin untuk mengakses halaman ini.');
+      }
+      return $next($request);
+  }
+  ```
 * **Kaitan dengan Bagian Lain**: Membungkus grup route di `routes/web.php` (seperti `role:barista,supervisor`, `role:supervisor`, dan `role:owner`).
 
 ---
@@ -115,6 +129,21 @@ erDiagram
   3. Menjalankan `$next($request)` di dalam blok `try ... finally` agar konfigurasi `Inertia::encryptHistory` dikembalikan ke default di blok `finally`.
   4. Menyisipkan 3 header HTTP anti-cache ke `$response`: `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`, `Pragma: no-cache`, dan `Expires: Sat, 01 Jan 2000 00:00:00 GMT`.
 * **Output / Return Value**: `Response` yang sudah dilengkapi header HTTP anti-cache.
+* **Cuplikan Kode (`app/Http/Middleware/PreventBackHistory.php`)**:
+  ```php
+  $shouldEncrypt = $request->isSecure() || in_array($request->getHost(), ['localhost', '127.0.0.1', '::1'], true);
+  if ($shouldEncrypt) {
+      Inertia::encryptHistory();
+  }
+  try {
+      $response = $next($request);
+  } finally {
+      if ($shouldEncrypt) {
+          Inertia::encryptHistory((bool) config('inertia.history.encrypt', false));
+      }
+  }
+  $response->headers->set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  ```
 * **Kaitan dengan Bagian Lain**: Dipasang pada grup `Route::middleware(['auth', 'nocache'])` di `routes/web.php` dan `routes/auth.php`, serta berpasangan dengan `Inertia::clearHistory()` di `ProfileController::destroy()`.
 
 ---
@@ -128,6 +157,27 @@ erDiagram
   2. Menyisipkan objek `auth.user` berisi hanya 4 field aman (`id`, `name`, `email`, `role`) jika user login, atau `null` jika tamu. Password/token tidak ikut terkirim.
   3. Menyisipkan objek `flash` (`success`, `error`, `warning`, `info`) menggunakan *closure* (`fn () => ...`) agar baru dievaluasi saat dibutuhkan.
 * **Output / Return Value**: Array asosiatif `auth` dan `flash` yang otomatis masuk ke `usePage().props` di React.
+* **Cuplikan Kode (`app/Http/Middleware/HandleInertiaRequests.php`)**:
+  ```php
+  public function share(Request $request): array
+  {
+      return [
+          ...parent::share($request),
+          'auth' => [
+              'user' => $request->user() ? [
+                  'id' => $request->user()->id,
+                  'name' => $request->user()->name,
+                  'email' => $request->user()->email,
+                  'role' => $request->user()->role,
+              ] : null,
+          ],
+          'flash' => [
+              'success' => fn () => $request->session()->get('success'),
+              'error' => fn () => $request->session()->get('error'),
+          ],
+      ];
+  }
+  ```
 * **Kaitan dengan Bagian Lain**: Dibaca langsung oleh `AuthenticatedLayout.tsx` untuk menampilkan nama/badge role di sidebar, memfilter menu, dan memunculkan banner notifikasi *flash*.
 
 ---
@@ -144,6 +194,18 @@ erDiagram
      * `'barista'` ➔ `'dashboard.barista'`
      * `default` ➔ `'inventory.index'`
 * **Output / Return Value**: String nama route Laravel (misal `'dashboard.barista'`).
+* **Cuplikan Kode (`app/Models/User.php`)**:
+  ```php
+  public function dashboardRoute(): string
+  {
+      return match ($this->role) {
+          'owner' => 'dashboard.owner',
+          'supervisor' => 'inventory.index',
+          'barista' => 'dashboard.barista',
+          default => 'inventory.index',
+      };
+  }
+  ```
 * **Kaitan dengan Bagian Lain**: Dipanggil oleh route `GET /dashboard` di `routes/web.php` (`return redirect()->route($request->user()->dashboardRoute());`).
 
 ---
@@ -159,6 +221,20 @@ erDiagram
   4. Jika bersih dari riwayat transaksi, melakukan `Auth::logout()`, lalu mencoba `$user->delete()` di dalam `try ... catch (QueryException)` sebagai pengaman lapis kedua (jika gagal di DB, user di-login-kan ulang dan diberi error validasi).
   5. Mengosongkan sesi (`invalidate()`, `regenerateToken()`) serta membersihkan riwayat Inertia (`Inertia::encryptHistory(false); Inertia::clearHistory();`).
 * **Output / Return Value**: `RedirectResponse` ke `/` (yang kemudian diarahkan ke `/login`).
+* **Cuplikan Kode (`app/Http/Controllers/ProfileController.php`)**:
+  ```php
+  if (
+      $user->stockUsages()->exists()
+      || $user->reportedWasteLogs()->exists()
+      || $user->approvedWasteLogs()->exists()
+  ) {
+      throw ValidationException::withMessages([
+          'account' => 'Akun tidak dapat dihapus karena masih memiliki riwayat transaksi stok atau laporan bahan rusak untuk menjaga jejak audit.',
+      ]);
+  }
+  Auth::logout();
+  $user->delete();
+  ```
 * **Kaitan dengan Bagian Lain**: Menjaga konsistensi constraint `restrictOnDelete()` pada tabel `stock_usages` dan `waste_logs`.
 
 ---
@@ -172,6 +248,32 @@ erDiagram
   2. Memanggil `getRoleMeta(user?.role)` untuk menentukan label badge role (mis. `Barista Shift`, `Supervisor Gudang`, `Owner Eksekutif`).
   3. Saat merender sidebar, melakukan `.filter((group) => group.roles.includes(user?.role))` pada tingkat grup, lalu `.filter((item) => item.roles.includes(user?.role))` pada tingkat item menu.
 * **Output / Return Value**: JSX layout lengkap dengan sidebar responsif, dropdown profil, dan area notifikasi `flash`.
+* **Cuplikan Kode Tampilan (`AuthenticatedLayout.tsx`)**:
+  ```tsx
+  {NAVIGATION_GROUPS.filter((group) =>
+      group.roles.includes(user?.role || 'barista'),
+  ).map((group) => {
+      const visibleItems = group.items.filter((item) =>
+          item.roles.includes(user?.role || 'barista'),
+      );
+      if (visibleItems.length === 0) return null;
+
+      return (
+          <div key={group.title}>
+              <div className="px-2.5 pb-2 text-[10px] font-bold uppercase tracking-wider text-content-subtle">
+                  {group.title}
+              </div>
+              <nav className="space-y-1">
+                  {visibleItems.map((item) => (
+                      <Link key={item.label} href={resolveHref(item)}>
+                          {item.label}
+                      </Link>
+                  ))}
+              </nav>
+          </div>
+      );
+  })}
+  ```
 * **Kaitan dengan Bagian Lain**: Membungkus hampir seluruh halaman terautentikasi di `resources/js/Pages/`. **Penting**: Filtering menu di React ini hanya untuk kenyamanan UI; keamanan sesungguhnya tetap dijaga oleh `RoleMiddleware` di backend.
 
 ---
