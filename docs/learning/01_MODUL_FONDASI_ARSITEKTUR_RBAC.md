@@ -24,7 +24,7 @@ Sebelum membaca baris kode, bayangkan aplikasi BeanFlow seperti bangunan fisik s
 Saat pengguna mengklik menu atau mengirim form di browser, begini perjalanan satu *request* hingga halaman baru tampil:
 
 ```mermaid
-flowchart LR
+flowchart
     A["Browser (React + Inertia Link / useForm)"] -->|"1. HTTP Request"| B["routes/web.php & routes/auth.php"]
     B -->|"2. Cek Login & Anti-Cache"| C["Middleware (auth, nocache)"]
     C -->|"3. Cek Hak Akses Role"| D["RoleMiddleware (role:...)"]
